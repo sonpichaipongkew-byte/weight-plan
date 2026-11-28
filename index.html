@@ -516,7 +516,8 @@ function dayEnergy(st,date){
   const allowance=noEx?weekExAllowance(st,date,w):0;
   const ex=noEx?allowance:exFull*0.5;
   const tdee=base+ex;
-  const deficit=Math.min(800,0.25*tdee);
+  const defPct=clamp(Number(p.deficitPct)||20,10,30); // eat 15–25% below TDEE (default 20%)
+  const deficit=Math.min(800,defPct/100*tdee);
   const floor=p.sex==='f'?1200:1500;
   const target=Math.max(floor,Math.round((tdee-deficit+(st.adjust||0))/10)*10);
   const pb=proteinBase(st,w);
@@ -556,7 +557,7 @@ function planDay(st,date,opt={}){
   const ch=dayChoice(st,date);
   const m=menuWithMeat(getMenu(st,ch.menu),ch.meat);
   const fp=opt.free?null:fixedPortion(st);
-  const carbMax=healthCarbMax(st); // % of kcal, 0 = no cap
+  const carbMax=(st.profile.fillTarget!==false&&!hasH(st,'dm'))?0:healthCarbMax(st); // % of kcal, 0 = no cap; filling to target lifts the cap (not for diabetes)
   // fixed parts
   const slots=[];
   const push=(slot,id)=>{ if(!id||id==='home') return; const it=snackWith(st,itemById(st,id),ch.fruit); if(it) slots.push({slot,it,m:itemM(it)}); };
@@ -564,7 +565,7 @@ function planDay(st,date,opt={}){
   for(const id of ch.drinks) push('drink',id);
   let fixed={...Z}; for(const s of slots) fixed=addM(fixed,s.m);
   const boxes=(ch.m1==='home'?1:0)+(ch.m2==='home'?1:0);
-  const items=[]; let main={...Z}; let rice=0, meat=0, notes=[];
+  const items=[]; let main={...Z}; let rice=0, meat=0, notes=[], extraRice=0;
   if(boxes>0){
     const fr=boxes/2;
     const dens=m.p.reduce((s,[k,sh])=>s+sh*ING[k].p/100,0);
@@ -581,6 +582,14 @@ function planDay(st,date,opt={}){
       meat=dens>0?fp.meatP/dens*fr:0; // same protein from meat every day: the weight depends on the meat
       const cooked=fp.rice*fr;
       rice=ownC?(rpg.k>0?cooked/RICE.brown.y*riceMacroPerG('brown').k/rpg.k:0):cooked/RICE[ch.rice].y;
+      if(st.profile.fillTarget!==false){
+        // top up carbs on days the locked amount falls short of the energy target
+        let meatM={...Z}; for(const [k,sh] of m.p) meatM=addM(meatM,ingM(k,meat*sh));
+        const leftK=E.target-fixed.k-base.k-meatM.k; let byK=rpg.k>0?leftK/rpg.k:0;
+        if(carbMax){ const allowC=carbMax/100*E.target/4-(fixed.c+base.c+meatM.c); byK=Math.min(byK,rpg.c>0?allowC/rpg.c:Infinity); }
+        const cap=(ownC?Math.max(260,950/Math.max(rpg.k,0.1)):200)*boxes;
+        if(byK>rice){ extraRice=Math.min(byK,cap)-rice; rice=Math.min(byK,cap); }
+      }
     }else for(let i=0;i<5;i++){
       const riceM={k:rpg.k*rice,p:rpg.p*rice,c:rpg.c*rice,f:rpg.f*rice};
       const need=E.protein-fixed.p-base.p-riceM.p;
@@ -590,7 +599,7 @@ function planDay(st,date,opt={}){
       const byK=rpg.k>0?leftK/rpg.k:0;
       let byC=Infinity;
       if(carbMax){ const allowC=carbMax/100*E.target/4-(fixed.c+base.c+meatM.c); byC=rpg.c>0?allowC/rpg.c:Infinity; }
-      rice=clamp(Math.min(byK,byC),0,(ownC?Math.max(260,950/Math.max(rpg.k,0.1)):150)*boxes);
+      rice=clamp(Math.min(byK,byC),0,(ownC?Math.max(260,950/Math.max(rpg.k,0.1)):200)*boxes);
     }
     for(const [k,sh] of m.p) items.push({k,g:r5(meat*sh),kind:'meat'});
     for(const [k,g] of m.x) items.push({k,g:Math.round(g*fr),kind:'extra'});
@@ -607,6 +616,7 @@ function planDay(st,date,opt={}){
   const tot=addM(fixed,main);
   const left=E.target-tot.k;
   if(fixed.k>E.target*0.85&&boxes>0) notes.push('มื้อที่เลือกนอกเมนูหลักใช้พลังงานไปเกือบหมดแล้ว ข้าวในเมนูหลักจึงเหลือน้อย');
+  if(fp&&extraRice>5) notes.push(`วันนี้ใช้พลังงานมากกว่าปกติ เพิ่มข้าว/แป้งดิบอีก ${r5(extraRice)} ก. ให้ถึงเป้า (เนื้อสัตว์เท่าเดิม)`);
   if(fp&&boxes>0&&(left>120||left<-80)) notes.push(left>0?`ล็อกปริมาณข้าวและเนื้อสัตว์ไว้เท่ากันทุกวัน วันนี้ยังเหลือ ${Math.round(left)} kcal จากเป้า เติมผลไม้ นม หรือไข่ต้มได้`:`ล็อกปริมาณข้าวและเนื้อสัตว์ไว้เท่ากันทุกวัน วันนี้เกินเป้า ${Math.round(-left)} kcal ไม่เป็นไรถ้าทั้งสัปดาห์เฉลี่ยใกล้เป้า หรือเลือกอาหารว่างที่เบาลง`);
   else if(left>120) notes.push(carbMax&&tot.c*4/E.target*100>=carbMax-1?`ถึงเพดานคาร์บ ${carbMax}% แล้ว ยังเหลือ ${Math.round(left)} kcal เติมด้วยผัก ไข่ ถั่ว หรือเนื้อสัตว์ได้`:`ยังเหลือพลังงาน ${Math.round(left)} kcal เพิ่มผลไม้ นม หรือมันเทศได้`);
   else if(left<-80) notes.push(`เกินเป้า ${Math.round(-left)} kcal ลองเปลี่ยนมื้อนอกบ้านหรืออาหารว่างเป็นตัวเลือกที่เบากว่า`);
@@ -615,7 +625,7 @@ function planDay(st,date,opt={}){
   if(boxes>0){ const w=healthWarnMenu(st,m); if(w) notes.push(`เมนูหลัก "${m.n}": ${w}`); }
   const ry=(m.carb&&m.carb.length)?1:RICE[ch.rice].y;
   const pct={p:tot.p*4/Math.max(tot.k,1)*100,c:tot.c*4/Math.max(tot.k,1)*100,f:tot.f*9/Math.max(tot.k,1)*100};
-  return {E,ch,menu:m,locked:!!fp,boxes,slots,fixed,items,main,tot,pct,rice,riceCooked:rice*ry,notes};
+  return {E,ch,menu:m,locked:!!fp,extraRice:Math.max(0,extraRice),boxes,slots,fixed,items,main,tot,pct,rice,riceCooked:rice*ry,notes};
 }
 // ---------- meat choice ----------
 const MEAT_OPTS={chicken:'อกไก่',thigh:'สะโพกไก่',pork:'หมูสันใน',beef:'เนื้อวัว',fish:'ปลาเนื้อขาว',mackerel:'ปลาทู',shrimp:'กุ้ง',squid:'หมึก',sea:'ทะเลรวม (กุ้ง+หมึก)',firmtofu:'เต้าหู้แข็ง'};
@@ -1245,7 +1255,7 @@ function defaults(){
   const shifts={}; pattern.forEach((s,i)=>shifts[addDays(mon,i)]=s);
   return {
     v:2,
-    profile:{sex:'m',age:28,height:170,startWeight:110,goal:65,proteinX:1.5,proteinBase:'devine',startDate:TODAY,carbMax:45,rice:'brown'},
+    profile:{sex:'m',age:28,height:170,startWeight:110,goal:65,proteinX:1.5,proteinBase:'devine',startDate:TODAY,carbMax:55,deficitPct:20,fillTarget:true,rice:'brown'},
     shifts, ex:{}, days:{}, weighed:{}, custom:[], prices:{}, customIng:{}, customMenus:[],
     weights:[{d:TODAY,w:110}], adjust:0, sample:true, eat:{}, customMeats:{}, customFruits:{}, customYogurts:{}, watch:{}, sleep:{}
   };
@@ -1260,6 +1270,7 @@ function merge(s){
   out.eat=out.eat||{}; out.customMeats=out.customMeats||{}; out.customFruits=out.customFruits||{}; out.customYogurts=out.customYogurts||{}; out.watch=out.watch||{}; out.sleep=out.sleep||{};
   ensureFixed(out,TODAY);
   if(!(s.profile&&s.profile.proteinBase!==undefined)){ out.profile.proteinBase='devine'; relockFixed(out,TODAY); } // data saved before IBW: re-lock to the new protein target
+  if(out.profile.deficitPct===undefined){ out.profile.deficitPct=20; if(Number(out.profile.carbMax)===45) out.profile.carbMax=55; }
   { const fx=out.profile.fixedPortion; if(fx&&fx.on&&!(fx.meatP>0)) relockFixed(out,TODAY); } // lock saved as meat weight: switch to protein from meat
   return out;
 }
@@ -1651,6 +1662,8 @@ function viewProfile(){
       <label class="f">น้ำหนักเป้าหมาย (กก.)<input id="p-goal" type="number" step="0.1" value="${p.goal}"></label>
       <label class="f">คิดโปรตีนจาก<select id="p-pbase">${Object.entries(IBW_METHODS).map(([k,v])=>`<option value="${k}" ${(p.proteinBase||'devine')===k?'selected':''}>${esc(v.t)}${v.f&&p.height?` = ${Math.round(v.f(p)*10)/10} กก.`:''}</option>`).join('')}</select></label>
       <label class="f">โปรตีน (ก. ต่อ กก.)<input id="p-px" type="number" step="0.1" min="0.8" max="2.5" value="${p.proteinX}"></label>
+      <label class="f">กินน้อยกว่าพลังงานที่ใช้ (TDEE)<select id="p-def">${[15,18,20,22,25].map(v=>`<option value="${v}" ${Number(p.deficitPct||20)===v?'selected':''}>${v}%${v===20?' (แนะนำ)':''}</option>`).join('')}</select></label>
+      <label class="f row" style="align-self:end"><input type="checkbox" id="p-fill" ${p.fillTarget!==false?'checked':''}> เติมข้าว/แป้งให้ถึงเป้าทุกวัน</label>
       <label class="f">เพดานคาร์โบไฮเดรต (% ของพลังงาน)<select id="p-carb">${[0,30,35,40,45,50,55].map(v=>`<option value="${v}" ${Number(p.carbMax)===v?'selected':''}>${v?v+'%':'ไม่จำกัด'}</option>`).join('')}</select></label>
       <label class="f">ข้าวที่ใช้ประจำ<select id="p-rice">${Object.entries(RICE).map(([k,v])=>`<option value="${k}" ${p.rice===k?'selected':''}>${esc(v.t)}</option>`).join('')}</select></label>
       <label class="f">วันเริ่มแผน (ใช้วนเมนู)<input id="p-startdate" type="date" value="${p.startDate}"></label>
@@ -3474,7 +3487,7 @@ document.addEventListener('submit',e=>{
   if(f.classList.contains('exform')){e.preventDefault();const d=f.dataset.date||TODAY;(state.ex[d]=state.ex[d]||[]).push({type:$('.ex-type',f).value,min:Number($('.ex-min',f).value)||30});commit();return;}
   if(f.id==='wform'){e.preventDefault();addWeight(TODAY,$('#w-today').value,$('#waist-today').value);return;}
   if(f.id==='wform2'){e.preventDefault();addWeight($('#w2-date').value,$('#w2-w').value,$('#w2-waist').value);return;}
-  if(f.id==='pform'){e.preventDefault();const p=state.profile;p.sex=$('#p-sex').value;p.age=Number($('#p-age').value);p.height=Number($('#p-height').value);p.startWeight=Number($('#p-start').value);p.goal=Number($('#p-goal').value);const pxOld=p.proteinX+'|'+p.proteinBase+'|'+p.height+'|'+p.sex;p.proteinX=Number($('#p-px').value)||1.5;p.proteinBase=$('#p-pbase').value;p.carbMax=Number($('#p-carb').value);p.rice=$('#p-rice').value;p.startDate=$('#p-startdate').value||p.startDate;const relocked=pxOld!==p.proteinX+'|'+p.proteinBase+'|'+p.height+'|'+p.sex?relockFixed(state,TODAY):null;commit();if(relocked){toast(`โปรตีนเปลี่ยน ปรับปริมาณทุกวันเป็น โปรตีนจากเนื้อ ${relocked.meatP} ก. (อกไก่ ${meatGramsFor('chicken',relocked.meatP)} ก.) ข้าวสุก ${relocked.rice} ก.`);return;}toast('บันทึกแล้ว');return;}
+  if(f.id==='pform'){e.preventDefault();const p=state.profile;p.sex=$('#p-sex').value;p.age=Number($('#p-age').value);p.height=Number($('#p-height').value);p.startWeight=Number($('#p-start').value);p.goal=Number($('#p-goal').value);const pxOld=p.proteinX+'|'+p.proteinBase+'|'+p.height+'|'+p.sex;p.proteinX=Number($('#p-px').value)||1.5;p.proteinBase=$('#p-pbase').value;p.carbMax=Number($('#p-carb').value);p.deficitPct=Number($('#p-def').value)||20;p.fillTarget=$('#p-fill').checked;p.rice=$('#p-rice').value;p.startDate=$('#p-startdate').value||p.startDate;const relocked=pxOld!==p.proteinX+'|'+p.proteinBase+'|'+p.height+'|'+p.sex?relockFixed(state,TODAY):null;commit();if(relocked){toast(`โปรตีนเปลี่ยน ปรับปริมาณทุกวันเป็น โปรตีนจากเนื้อ ${relocked.meatP} ก. (อกไก่ ${meatGramsFor('chicken',relocked.meatP)} ก.) ข้าวสุก ${relocked.rice} ก.`);return;}toast('บันทึกแล้ว');return;}
   if(f.id==='bulk'){e.preventDefault();const start=$('#bulk-start').value;const toks=$('#bulk-text').value.trim().split(/[\s,]+/).filter(Boolean);let i=0,bad=[];for(const t of toks){const k=SHIFT_ALIASES[t.toLowerCase()]||SHIFT_ALIASES[t];if(!k){bad.push(t);continue;}state.shifts[addDays(start,i)]=k;i++;}commit();toast(bad.length?`ใส่ ${i} วัน · ข้ามคำที่ไม่รู้จัก: ${bad.join(' ')}`:`ใส่เวรแล้ว ${i} วัน`);return;}
   if(f.id==='exdlg-form'){e.preventDefault();const dlg=$('#exdlg');const k=$('#dlg-kcal').value;const e2={type:$('#dlg-type').value,min:Number($('#dlg-min').value)||30};if(k!==''){e2.kcal=Number(k);e2.src='นาฬิกา';}(state.ex[dlgDate]=state.ex[dlgDate]||[]).push(e2);dlg.close();commit();return;}
   if(f.id==='meatai-form'){e.preventDefault();meatAi.date=meatAi.date||selDate;runMeatAi($('#meatai-q').value);return;}
