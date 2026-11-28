@@ -214,6 +214,9 @@ details summary{cursor:pointer;color:var(--accent)}
 .eat-side{display:grid;gap:4px;justify-items:end}
 .eat-side select{min-height:34px;padding:4px 6px;font-size:13px}
 @media (max-width:520px){.eat-row{grid-template-columns:32px minmax(0,1fr)}.eat-side{grid-column:2;display:flex;justify-content:space-between;align-items:center}}
+.shot{display:grid;grid-template-columns:150px minmax(0,1fr);gap:12px;border-top:1px solid var(--line);padding-top:10px}
+.shotmap{width:150px;height:150px;border-radius:10px;border:1px solid var(--line)}
+@media (max-width:520px){.shot{grid-template-columns:1fr}.shotmap{width:100%;height:auto;max-width:300px}}
 .howto{display:grid;gap:6px;background:var(--surface-2);border:1px solid var(--line);border-radius:12px;padding:12px 14px}
 .steps{margin:0;padding-left:22px;display:grid;gap:6px}
 .steps li::marker{color:var(--accent);font-weight:600}
@@ -575,7 +578,7 @@ function planDay(st,date,opt={}){
     const ownC=!!(m.carb&&m.carb.length);
     if(fp){
       // same raw meat and cooked rice every day (values are per 2 boxes; 1 box = half)
-      meat=dens>0?fp.meat*fr:0;
+      meat=dens>0?fp.meatP/dens*fr:0; // same protein from meat every day: the weight depends on the meat
       const cooked=fp.rice*fr;
       rice=ownC?(rpg.k>0?cooked/RICE.brown.y*riceMacroPerG('brown').k/rpg.k:0):cooked/RICE[ch.rice].y;
     }else for(let i=0;i<5;i++){
@@ -587,7 +590,7 @@ function planDay(st,date,opt={}){
       const byK=rpg.k>0?leftK/rpg.k:0;
       let byC=Infinity;
       if(carbMax){ const allowC=carbMax/100*E.target/4-(fixed.c+base.c+meatM.c); byC=rpg.c>0?allowC/rpg.c:Infinity; }
-      rice=clamp(Math.min(byK,byC),0,(ownC?260:150)*boxes);
+      rice=clamp(Math.min(byK,byC),0,(ownC?Math.max(260,950/Math.max(rpg.k,0.1)):150)*boxes);
     }
     for(const [k,sh] of m.p) items.push({k,g:r5(meat*sh),kind:'meat'});
     for(const [k,g] of m.x) items.push({k,g:Math.round(g*fr),kind:'extra'});
@@ -622,7 +625,14 @@ function menuWithMeat(m,meat){ if(!m||!meat||!(MEAT_MIX[meat]||ING[meat])||!(m.p
 function menuMeatText(m){ return ((m&&m.p)||[]).map(([k])=>ING[k]?ING[k].t.replace(/\s*\(.*?\)/g,''):k).join(' + '); }
 function menuName(m){ return m?m.n+(m.meatSwap?` (ใช้${meatLabel(m.meatSwap)})`:''):''; }
 // ---------- same meat and rice every day ----------
-function fixedPortion(st){ const f=st.profile&&st.profile.fixedPortion; return f&&f.on&&Number(f.meat)>0&&Number(f.rice)>=0?{meat:Number(f.meat),rice:Number(f.rice)}:null; }
+function fixedPortion(st){
+  // locked per 2 boxes: protein from meat (g) and cooked rice (g). Older saves kept raw meat g: read it as chicken breast
+  const f=st.profile&&st.profile.fixedPortion; if(!(f&&f.on)) return null;
+  const meatP=Number(f.meatP)>0?Number(f.meatP):Number(f.meat)>0?Math.round(Number(f.meat)*ING.chicken.p/100):0;
+  return meatP>0&&Number(f.rice)>=0?{meatP,rice:Number(f.rice)}:null;
+}
+function meatDens(k){ return (MEAT_MIX[k]||[[k,1]]).reduce((s,[i,sh])=>s+sh*((ING[i]||{}).p||0)/100,0); }
+function meatGramsFor(k,meatP){ const d=meatDens(k); return d>0?r5(meatP/d):0; }
 function freePortion(st,date){
   // what the energy-based plan gives for this day, per 2 boxes: raw meat g, cooked rice g (brown-rice equivalent when the menu has its own carb)
   const P=planDay(st,date,{free:true}); if(!P.boxes) return null;
@@ -631,18 +641,23 @@ function freePortion(st,date){
   const ownC=!!(P.menu.carb&&P.menu.carb.length);
   const rk=P.items.filter(i=>i.kind==='rice').reduce((s,i)=>s+ingM(i.k,i.g).k,0)/fr;
   const rt=ownC?'brown':P.ch.rice;
-  return {meat:r5(meat),rice:r5(rk/riceMacroPerG(rt).k*RICE[rt].y)};
+  const rice=r5(rk/riceMacroPerG(rt).k*RICE[rt].y);
+  // protein the meat has to bring so EVERY menu reaches the target: count only the other meals/snack/drinks and the
+  // rice (as the lowest-protein rice); vegetables, eggs and tofu in a menu come on top
+  const riceP=Math.min(...Object.keys(RICE).map(k=>riceMacroPerG(k).p/RICE[k].y))*rice*fr;
+  const meatP=Math.max(0,P.E.protein-P.fixed.p-riceP)/fr;
+  return {meat:r5(meat),meatP:Math.round(meatP),rice};
 }
 function weekFreePortion(st,date){
-  const wk=mondayOf(date); let m=0,r=0,n=0;
-  for(let i=0;i<7;i++){const f=freePortion(st,addDays(wk,i)); if(f){m+=f.meat;r+=f.rice;n++;}}
-  return n?{meat:r5(m/n),rice:r5(r/n)}:null;
+  const wk=mondayOf(date); let m=0,mp=0,r=0,n=0;
+  for(let i=0;i<7;i++){const f=freePortion(st,addDays(wk,i)); if(f){m+=f.meat;mp+=f.meatP;r+=f.rice;n++;}}
+  return n?{meat:r5(m/n),meatP:Math.round(mp/n),rice:r5(r/n)}:null;
 }
 function ensureFixed(st,date){
   // first run after this update: lock today's amounts (or the week's average if today has no home-cooked box)
   if(st.profile.fixedPortion!==undefined) return st;
   const f=freePortion(st,date)||weekFreePortion(st,date);
-  st.profile.fixedPortion=f?{on:true,meat:f.meat,rice:f.rice}:{on:false};
+  st.profile.fixedPortion=f?{on:true,meatP:f.meatP,rice:f.rice}:{on:false};
   return st;
 }
 // ---------- fruit choice and Greek yogurt brand (snack) ----------
@@ -776,7 +791,7 @@ function proteinBase(st,w){
 }
 function relockFixed(st,date){
   const f=st.profile.fixedPortion; if(!(f&&f.on)) return null;
-  const v=freePortion(st,date)||weekFreePortion(st,date); if(v){f.meat=v.meat;f.rice=v.rice;} return v;
+  const v=freePortion(st,date)||weekFreePortion(st,date); if(v){f.meatP=v.meatP;f.rice=v.rice;delete f.meat;} return v;
 }
 function ensureProteinBase(st,date){
   // first run after this update: switch to IBW and re-lock the daily meat/rice to the new protein target
@@ -1024,6 +1039,150 @@ const MENU_SEASON=[
  [['พริกแกงแดง',1.5,T],['น้ำปลา',1,T]]
 ];
 MENUS.forEach((m,i)=>{ if(MENU_SEASON[i]) m.season=MENU_SEASON[i]; });
+// ---------- menus from the user's Gemini plan (nurse, 1 year): ingredients + recipes ----------
+Object.assign(ING,{
+  pork_leg:{t:'สะโพกหมู',k:170,p:20,c:0,f:10,buy:{g:1000,price:140,label:'สะโพกหมู 1 กก.',src:'e'}},
+  pork_collar:{t:'สันคอหมู',k:230,p:17,c:0,f:18,buy:{g:1000,price:170,label:'สันคอหมู 1 กก.',src:'e'}},
+  pork_loin:{t:'หมูสันนอก',k:143,p:21,c:0,f:6,buy:{g:1000,price:150,label:'หมูสันนอก 1 กก.',src:'e'}},
+  pork_belly:{t:'หมูสามชั้นลอกหนัง',k:518,p:9.3,c:0,f:53,buy:{g:1000,price:190,label:'หมูสามชั้น 1 กก.',src:'e'}},
+  pork_liver:{t:'ตับหมู',k:134,p:21.4,c:2.5,f:3.7,buy:{g:1000,price:80,label:'ตับหมู 1 กก.',src:'e'}},
+  pork_intestine:{t:'ไส้อ่อนหมู',k:182,p:7.6,c:0,f:16.6,buy:{g:1000,price:120,label:'ไส้อ่อนหมู 1 กก.',src:'e'}},
+  meatball:{t:'ลูกชิ้นหมู',k:200,p:12,c:10,f:12,buy:{g:500,price:90,label:'ลูกชิ้นหมู 500 ก. (ดูฉลาก)',src:'e'}},
+  chicken_blood:{t:'เลือดไก่ก้อน',k:45,p:9.5,c:0.5,f:0.5,buy:{g:500,price:20,label:'เลือดไก่ 500 ก.',src:'e'}},
+  sausage:{t:'ไส้กรอก',k:250,p:12,c:5,f:20,buy:{g:500,price:100,label:'ไส้กรอก 500 ก. (ดูฉลาก)',src:'e'}},
+  sardine:{t:'ปลากระป๋องซอสมะเขือเทศ',k:186,p:21,c:0.5,f:10.5,unit:{g:155,t:'กระป๋อง'},buy:{g:155,price:22,label:'ปลากระป๋อง 155 ก.',src:'e'}},
+  eggwhite:{t:'ไข่ขาว',k:52,p:10.9,c:0.7,f:0.2,unit:{g:30,t:'ฟอง'},buy:{g:900,price:146,label:'ไข่ไก่ 1 แผง (ใช้ไข่ขาว)',src:'e'}},
+  peanut:{t:'ถั่วลิสงคั่ว',k:585,p:23.7,c:21.5,f:49.7,buy:{g:500,price:60,label:'ถั่วลิสงคั่ว 500 ก.',src:'e'}},
+  ricenoodle:{t:'เส้นเล็กแห้ง',k:364,p:6,c:80,f:0.6,buy:{g:500,price:30,label:'เส้นเล็กแห้ง 500 ก.',src:'e'}},
+  khanomjeen:{t:'ขนมจีนเส้นสด',k:130,p:2,c:29,f:0.3,buy:{g:1000,price:40,label:'ขนมจีน 1 กก.',src:'e'}},
+  eggnoodle:{t:'บะหมี่ไข่สด',k:290,p:10,c:56,f:2.5,buy:{g:500,price:35,label:'บะหมี่ไข่ 500 ก.',src:'e'}},
+  wonton:{t:'แผ่นเกี๊ยว',k:291,p:9.8,c:58,f:1.5,buy:{g:250,price:25,label:'แผ่นเกี๊ยว 250 ก.',src:'e'}},
+  bittergourd:{t:'มะระจีน',k:17,p:1,c:3.7,f:0.2,buy:{g:1000,price:50,label:'มะระจีน 1 กก.',src:'e'}},
+  yanang:{t:'น้ำใบย่านาง',k:10,p:0.5,c:2,f:0,buy:{g:500,price:20,label:'ใบย่านาง/น้ำย่านางคั้น',src:'e'}},
+  choysum:{t:'ผักกวางตุ้ง',k:13,p:1.5,c:2.2,f:0.2,buy:{g:1000,price:40,label:'ผักกวางตุ้ง 1 กก.',src:'e'}}
+});
+Object.assign(GROUP_OF,{pork_leg:'protein',pork_collar:'protein',pork_loin:'protein',pork_belly:'protein',pork_liver:'protein',pork_intestine:'protein',meatball:'protein',chicken_blood:'protein',sausage:'protein',sardine:'protein',eggwhite:'dairy',ricenoodle:'carb',khanomjeen:'carb',eggnoodle:'carb',wonton:'carb',bittergourd:'veg',yanang:'veg',choysum:'veg',peanut:'pantry'});
+// p = meat shares, vg = vegetables g/day (2 boxes), x = fixed extras g/day, oil tsp/day, s seasoning kcal/day, carb = the dish's own starch
+const GEMINI_MENUS=[];
+GEMINI_MENUS.push(
+ {n:'กะเพราสะโพกไก่ + ไข่ดาวน้ำ', c:'pad', p:[['thigh',1]], vg:[['longbean',100],['basil',40],['onion',40],['garlic',15],['chili',10]], x:[['egg',100]], oil:2, s:40,
+  how:'ผัดกระเทียมพริก ใส่สะโพกไก่สับ ถั่วฝักยาว ปรุง ใส่กะเพราตอนปิดไฟ ไข่ดาวน้ำกล่องละฟอง',
+  steps:['โขลกกระเทียมกับพริก ผัดกับน้ำมันไฟกลางจนหอม','ใส่สะโพกไก่หั่นเล็กหรือสับ ผัดจนสุก','ใส่ถั่วฝักยาวและหอมใหญ่ ปรุงรส ผัด 2 นาที','ปิดไฟ ใส่ใบกะเพรา คลุก 2–3 ครั้ง','ทำไข่ดาวน้ำ (ตอกไข่ลงน้ำเดือดในกระทะ ปิดฝา 3 นาที) กล่องละ 1 ฟอง'],
+  season:[['ซีอิ๊วขาว',1,'ช้อนโต๊ะ'],['ซอสหอยนางรม',1,'ช้อนโต๊ะ'],['น้ำปลา',1,'ช้อนชา']]},
+ {n:'สะโพกหมูทอดกระเทียม (หม้อทอด) + ไข่ต้ม', c:'tod', p:[['pork_leg',1]], vg:[['cucumber',150],['cabbage',100],['garlic',25]], x:[['egg',100]], oil:2, s:30,
+  how:'หมักสะโพกหมูกับกระเทียม พริกไทย ซีอิ๊ว อบหม้อทอดไร้น้ำมัน 190°C 12–15 นาที',
+  steps:['หั่นสะโพกหมูชิ้นพอคำ หมักกระเทียมสับ พริกไทย ซีอิ๊วขาว 20 นาที','ทาน้ำมันบางๆ อบหม้อทอด 190°C 12–15 นาที พลิกครึ่งทาง','เจียวกระเทียมในน้ำมันที่เหลือจนเหลือง โรยหน้า','ต้มไข่ 9 นาที แบ่งกล่องคู่แตงกวาและกะหล่ำปลี'],
+  season:[['ซีอิ๊วขาว',1.5,'ช้อนโต๊ะ'],['พริกไทยป่น',0.5,'ช้อนชา']]},
+ {n:'ลาบสะโพกหมู + ไข่ต้ม', c:'yum', p:[['pork_leg',1]], vg:[['cabbage',150],['longbean',100],['cucumber',100],['herbs',30],['shallot',30]], x:[['egg',100]], oil:0, s:40,
+  how:'รวนสะโพกหมูสับกับน้ำเปล่า ปรุงมะนาว น้ำปลา พริกป่น ข้าวคั่ว ใส่ผักหอม',
+  steps:['สับสะโพกหมูหยาบๆ รวนกับน้ำเปล่า 3–4 ช้อนโต๊ะจนสุก ไม่ใช้น้ำมัน','ปิดไฟ ปรุงน้ำปลา มะนาว พริกป่น ข้าวคั่ว','ใส่หอมแดง ต้นหอม ผักชีฝรั่ง สะระแหน่ คลุกเบาๆ','แบ่งกล่องพร้อมไข่ต้มและผักแกล้ม'],
+  season:[['น้ำปลา',1.5,'ช้อนโต๊ะ'],['น้ำมะนาว',2,'ช้อนโต๊ะ'],['ข้าวคั่ว',1.5,'ช้อนโต๊ะ'],['พริกป่น',1,'ช้อนชา']]},
+ {n:'สันคอหมูย่างจิ้มแจ่ว + ไข่ต้ม', c:'yang', p:[['pork_collar',1]], vg:[['cucumber',150],['cabbage',100],['longbean',100],['herbs',20]], x:[['egg',50],['eggwhite',60]], oil:0, s:40,
+  how:'หมักสันคอกับกระเทียม พริกไทย ซีอิ๊ว ย่างกระทะหรือหม้อทอด หั่นชิ้น จิ้มแจ่ว (ไข่เต็มใบ 1 + ไข่ขาว 2)',
+  steps:['หมักสันคอหมูทั้งชิ้นกับกระเทียม รากผักชี พริกไทย ซีอิ๊ว 30 นาที','ย่างกระทะไฟกลางหรืออบ 200°C 15–18 นาที พักก่อนหั่น','ทำแจ่ว: พริกป่น ข้าวคั่ว มะนาว น้ำปลา หอมแดง','ต้มไข่ ใช้ไข่เต็มใบ 1 ฟองและไข่ขาว 2 ฟอง แบ่งกล่อง'],
+  season:[['ซีอิ๊วขาว',1,'ช้อนโต๊ะ'],['น้ำปลา (แจ่ว)',1,'ช้อนโต๊ะ'],['น้ำมะนาว',1.5,'ช้อนโต๊ะ'],['ข้าวคั่ว',1,'ช้อนโต๊ะ']]},
+ {n:'คั่วกลิ้งสะโพกไก่ + ไข่ต้ม', c:'pad', p:[['thigh',1]], vg:[['longbean',150],['cucumber',100],['herbs',20]], x:[['egg',100]], oil:2, s:50,
+  how:'คั่วพริกแกงคั่วกลิ้งกับน้ำมันเล็กน้อย ใส่สะโพกไก่สับ คั่วจนแห้ง ใส่ใบมะกรูดซอย',
+  steps:['ผัดพริกแกงคั่วกลิ้งกับน้ำมันไฟอ่อนจนหอม','ใส่สะโพกไก่สับ คั่วจนสุกและแห้ง ไม่เติมน้ำ','ปรุงน้ำปลาเล็กน้อย ใส่ใบมะกรูดซอยและพริกไทยอ่อน','แบ่งกล่องกับไข่ต้ม ถั่วฝักยาว แตงกวา'],
+  season:[['พริกแกงคั่วกลิ้ง',1.5,'ช้อนโต๊ะ'],['น้ำปลา',1,'ช้อนชา']]}
+);
+GEMINI_MENUS.push(
+ {n:'ผัดผักบุ้งสะโพกหมู + ไข่ดาวน้ำ', c:'pad', p:[['pork_leg',1]], vg:[['morningglory',300],['garlic',15],['chili',10]], x:[['egg',100]], oil:2, s:40,
+  how:'ผัดกระเทียมพริก ใส่สะโพกหมูหั่นบาง ใส่ผักบุ้งไฟแรง ปรุงเต้าเจี้ยวและซอสหอย',
+  steps:['ผัดกระเทียมพริกบุบกับน้ำมันจนหอม','ใส่สะโพกหมูหั่นบาง ผัดจนสุก','เร่งไฟแรง ใส่ผักบุ้ง ปรุงเต้าเจี้ยวและซอสหอยนางรม ผัดเร็วๆ','แบ่งกล่องกับไข่ดาวน้ำ'],
+  season:[['เต้าเจี้ยว',1,'ช้อนโต๊ะ'],['ซอสหอยนางรม',1,'ช้อนโต๊ะ']]},
+ {n:'ผัดพริกแกงสะโพกไก่ถั่วฝักยาว + ไข่ต้ม', c:'pad', p:[['thigh',1]], vg:[['longbean',250],['herbs',10]], x:[['egg',100]], oil:2, s:50,
+  how:'ผัดพริกแกงเผ็ดกับน้ำมันเล็กน้อย ใส่สะโพกไก่ ถั่วฝักยาว ใบมะกรูด',
+  steps:['ผัดพริกแกงเผ็ดกับน้ำมันไฟอ่อนจนหอม','ใส่สะโพกไก่หั่นชิ้น ผัดจนเกือบสุก','ใส่ถั่วฝักยาว น้ำ 3 ช้อนโต๊ะ ปรุงน้ำปลา ผัดจนถั่วสุก','ใส่ใบมะกรูดฉีก แบ่งกล่องกับไข่ต้ม'],
+  season:[['พริกแกงเผ็ด',1.5,'ช้อนโต๊ะ'],['น้ำปลา',1,'ช้อนชา']]},
+ {n:'ข้าวมันไก่สุขภาพ (สะโพกไก่ ข้าวกล้อง) + ไข่ต้ม', c:'tom', p:[['thigh',1]], vg:[['cucumber',150],['wintermelon',200],['ginger',15],['garlic',15],['herbs',15]], x:[['egg',100]], oil:2, s:60,
+  how:'ต้มสะโพกไก่ ใช้น้ำต้มไก่หุงข้าวกล้องที่ผัดกระเทียมขิงกับน้ำมันเล็กน้อย น้ำจิ้มเต้าเจี้ยว',
+  steps:['ต้มน้ำกับรากผักชีและกระเทียมทุบ ใส่สะโพกไก่ ต้มจนสุก เก็บน้ำต้มไว้','เจียวกระเทียมและขิงกับน้ำมัน ใส่ข้าวกล้องดิบที่ล้างแล้วผัดสักครู่','เทข้าวลงหม้อหุง ใช้น้ำต้มไก่หุงแทนน้ำเปล่า','ทำน้ำจิ้ม: เต้าเจี้ยว ขิงสับ พริก มะนาว ซีอิ๊วดำ หญ้าหวาน','น้ำต้มไก่ที่เหลือต้มกับฟักเป็นซุป แบ่งกล่องกับไก่หั่น ไข่ต้ม แตงกวา'],
+  season:[['เต้าเจี้ยว (น้ำจิ้ม)',2,'ช้อนโต๊ะ'],['ซีอิ๊วดำ',1,'ช้อนชา'],['น้ำมะนาว',1,'ช้อนโต๊ะ']]},
+ {n:'หมูสามชั้นคั่วพริกเกลือ (สามชั้น + สันใน)', c:'pad', p:[['pork_belly',0.375],['pork',0.625]], vg:[['cucumber',150],['cabbage',100],['garlic',20],['scallion',20],['chili',10]], x:[['egg',50],['eggwhite',60]], oil:0, s:20,
+  how:'คั่วสามชั้นในกระทะเปล่าให้น้ำมันออก ใช้แทนน้ำมัน ใส่กระเทียมพริก ตามด้วยหมูสันใน ปรุงเกลือพริกไทย (ไข่เต็มใบ 1 + ไข่ขาว 2)',
+  steps:['หั่นสามชั้นชิ้นเล็ก คั่วในกระทะเปล่าไฟอ่อนจนน้ำมันออก (ไม่ใช้น้ำมันพืช)','ใส่กระเทียมและพริกสับ ผัดกับน้ำมันหมูจนหอม','ใส่หมูสันในหั่นเล็ก คั่วจนสุกแห้ง ปรุงเกลือและพริกไทย','โรยต้นหอม แบ่งกล่องกับไข่ต้ม (เต็มใบ 1 + ไข่ขาว 2)'],
+  season:[['เกลือ',0.5,'ช้อนชา'],['พริกไทยป่น',0.5,'ช้อนชา']]}
+);
+GEMINI_MENUS.push(
+ {n:'สลัดโรลไก่ฉีก + น้ำจิ้มครีมซีฟู้ดโยเกิร์ต', c:'yum', p:[['thigh',1]], carb:[['ricepaper',0.75],['glassnoodle',0.25]], vg:[['lettuce',200],['carrot',80],['cucumber',100],['herbs',20]], x:[['egg',100],['greekyog',65],['peanut',20]], oil:0, s:40,
+  how:'ต้มหรือนาบสะโพกไก่แล้วฉีก ห่อกับผัก วุ้นเส้นลวก ไข่ต้มในแผ่นเมี่ยงญวน จิ้มกรีกโยเกิร์ตผสมน้ำจิ้มซีฟู้ดและถั่วลิสง',
+  steps:['ต้มหรือนาบสะโพกไก่จนสุก ฉีกเป็นเส้น ลวกวุ้นเส้น ต้มไข่แล้วหั่นยาว','น้ำจิ้ม: กรีกโยเกิร์ตผสมน้ำจิ้มซีฟู้ด (พริก กระเทียม รากผักชี มะนาว น้ำปลา) โรยถั่วลิสงคั่วบด','จุ่มแผ่นเมี่ยงญวนน้ำแค่หมาด วางผัก แครอท แตงกวา วุ้นเส้น ไข่ และไก่ฉีก ม้วนให้แน่น','ตัดครึ่ง เรียงใส่กล่อง แยกน้ำจิ้มใส่กระปุก ไม่ต้องอุ่น'],
+  season:[['น้ำจิ้มซีฟู้ด',3,'ช้อนโต๊ะ']]},
+ {n:'ลาบหมูสันในใส่ตับและไส้อ่อน + ไข่ต้ม', c:'yum', p:[['pork',0.5],['pork_liver',0.2],['pork_intestine',0.3]], vg:[['cucumber',100],['cabbage',100],['longbean',100],['napa',100],['herbs',30],['shallot',30]], x:[['egg',100]], oil:0, s:40,
+  how:'ต้มไส้อ่อนกับตะไคร้ใบมะกรูดจนเปื่อย ลวกตับพอสุก รวนหมูสันในสับ คลุกเครื่องลาบ',
+  steps:['ขยำไส้อ่อนกับเกลือ ล้างสะอาด ต้มกับตะไคร้และใบมะกรูด 30–40 นาทีจนเปื่อย หั่นพอคำ','ลวกตับหมูหั่นบางในน้ำเดือดแค่พอสุก (อย่านาน ตับจะแข็ง)','รวนหมูสันในสับกับน้ำเปล่าเล็กน้อยจนสุก','ปิดไฟ รวมทุกอย่าง ปรุงน้ำปลา มะนาว พริกป่น ข้าวคั่ว ใส่ผักหอม','แบ่งกล่องกับไข่ต้มและผักแกล้ม'],
+  season:[['น้ำปลา',1.5,'ช้อนโต๊ะ'],['น้ำมะนาว',2,'ช้อนโต๊ะ'],['ข้าวคั่ว',1.5,'ช้อนโต๊ะ'],['พริกป่น',1,'ช้อนชา']]},
+ {n:'ก๋วยเตี๋ยวต้มยำเครื่องแน่น (หมูสับ ไส้อ่อน ตับ ลูกชิ้น)', c:'tom', p:[['pork',0.4],['meatball',0.2],['pork_liver',0.2],['pork_intestine',0.2]], carb:[['ricenoodle',1]], vg:[['beansprout',150],['morningglory',100],['scallion',15],['herbs',15]], x:[['egg',100],['peanut',20]], oil:2, s:40,
+  how:'ต้มไส้อ่อนทำน้ำซุป ใส่ลูกชิ้น 5 นาทีท้าย ลวกตับ รวนหมูสับ ลวกเส้นและผัก แยกน้ำซุปและเครื่องต้มยำ (ถั่วลิสงแทนกระเทียมเจียว)',
+  steps:['ล้างไส้อ่อนด้วยเกลือ ต้มกับรากผักชีและกระเทียมจนเปื่อย ใช้น้ำนี้เป็นน้ำซุป','5 นาทีสุดท้ายใส่ลูกชิ้นจนลอย ตักขึ้น ลวกตับแยกแค่พอสุก รวนหมูสันในสับ','ลวกเส้นเล็กและผัก คลุกน้ำมันบางๆ กันติด แบ่งกล่อง โปะเครื่องและไข่ต้ม','แยกน้ำซุปและเครื่องต้มยำ (พริกป่น มะนาว น้ำปลา หญ้าหวาน ถั่วลิสงบด) ใส่กระปุก','ก่อนกิน อุ่นน้ำซุปให้ร้อนจัด ราดเส้น ใส่เครื่องต้มยำ'],
+  season:[['น้ำปลา',1.5,'ช้อนโต๊ะ'],['น้ำมะนาว',2,'ช้อนโต๊ะ'],['พริกป่น',1,'ช้อนชา']]},
+ {n:'ก๋วยเตี๋ยวหมูรวมมิตร (สันใน สันคอ ตับ ลูกชิ้น)', c:'tom', p:[['pork',0.46],['pork_collar',0.18],['meatball',0.18],['pork_liver',0.18]], carb:[['ricenoodle',1]], vg:[['beansprout',150],['morningglory',100],['celery',20],['herbs',15]], x:[['egg',100]], oil:2, s:40,
+  how:'เจียวกระเทียมด้วยน้ำมันน้อยๆ ต้มน้ำซุปรากผักชีพริกไทย ลวกหมู สันคอ ลูกชิ้น ตับ ลวกเส้นคลุกน้ำมันกระเทียม แยกน้ำซุป',
+  steps:['เจียวกระเทียมสับกับน้ำมันไฟอ่อนจนเหลือง เก็บทั้งน้ำมัน','ต้มน้ำกับรากผักชี กระเทียม พริกไทยเม็ด ปรุงซีอิ๊วขาว เกลือ','ลวกหมูสันในและสันคอหั่นบาง ลูกชิ้นจนสุก ตักขึ้น แล้วลวกตับเร็วๆ','ลวกเส้นและผัก คลุกน้ำมันกระเทียมเจียว แบ่งกล่อง โปะเครื่องและไข่ต้ม','แยกน้ำซุปใส่กระปุก อุ่นให้ร้อนก่อนราด'],
+  season:[['ซีอิ๊วขาว',1.5,'ช้อนโต๊ะ'],['เกลือ',0.5,'ช้อนชา']]}
+);
+GEMINI_MENUS.push(
+ {n:'ตับหวาน (ตับหมูล้วน) + ไข่ต้ม', c:'yum', p:[['pork_liver',1]], vg:[['cabbage',150],['cucumber',100],['longbean',100],['herbs',30],['shallot',30]], x:[['egg',100]], oil:0, s:40,
+  how:'ลวกตับหั่นหนาในน้ำเดือดจัด 15 วินาที คลุกน้ำปลา มะนาว พริกป่น ข้าวคั่ว ผักหอม (กินสัปดาห์ละ 1–2 วันพอ)',
+  steps:['หั่นตับหนาราว 1 ซม. ขยำเกลือหรือแป้งมันเบาๆ ล้างให้สะอาด หมดคาว','ลวกตับในน้ำเดือดจัดแค่ 15 วินาที ผิวตึง ข้างในยังชุ่ม รีบตักขึ้น','คลุกน้ำปลา มะนาว พริกป่น หญ้าหวาน ข้าวคั่ว','ใส่หอมแดง ผักชีฝรั่ง ต้นหอม สะระแหน่ แบ่งกล่องกับไข่ต้มและผักสด'],
+  season:[['น้ำปลา',1.5,'ช้อนโต๊ะ'],['น้ำมะนาว',2,'ช้อนโต๊ะ'],['ข้าวคั่ว',2,'ช้อนโต๊ะ'],['พริกป่น',1,'ช้อนชา']]},
+ {n:'ตับหวานผสมหมูสันใน + ไข่ต้ม', c:'yum', p:[['pork_liver',0.5],['pork',0.5]], vg:[['cabbage',150],['cucumber',100],['longbean',100],['herbs',30],['shallot',30]], x:[['egg',100]], oil:0, s:40,
+  how:'รวนหมูสันใน ลวกตับเร็วๆ คลุกเครื่องตับหวาน ข้าวคั่ว ผักหอม',
+  steps:['ล้างตับ แช่น้ำเกลือหรือขยำแป้งมันแล้วล้างออก','รวนหมูสันในหั่นชิ้นกับน้ำเปล่าเล็กน้อยจนสุก','ลวกตับในน้ำเดือดจัด 15–20 วินาที ตักขึ้นทันที','รวมหมูกับตับ ปรุงน้ำปลา มะนาว พริกป่น หญ้าหวาน ข้าวคั่ว ใส่ผักหอม','แบ่งกล่องกับไข่ต้มและผักแกล้ม'],
+  season:[['น้ำปลา',1.5,'ช้อนโต๊ะ'],['น้ำมะนาว',2,'ช้อนโต๊ะ'],['ข้าวคั่ว',2,'ช้อนโต๊ะ']]},
+ {n:'แกงไตปลาปลาทู + ขนมจีน', c:'gaeng', p:[['mackerel',1]], carb:[['khanomjeen',1]], vg:[['pumpkin',100],['bamboo',100],['eggplant',100],['longbean',100],['tomyumset',30]], x:[['egg',100]], oil:0, s:60,
+  how:'ต้มน้ำกับข่า ตะไคร้ ใบมะกรูด ใส่ไตปลา พริกแกง กะปิ ต้มผัก ใส่เนื้อปลาทูแกะ กินกับขนมจีน (ซดน้ำแกงน้อย โซเดียมสูง)',
+  steps:['ต้มน้ำกับข่า ตะไคร้ ใบมะกรูด ใส่น้ำไตปลาต้มให้เดือดพล่านเพื่อดับคาว','ละลายพริกแกงไตปลาและกะปิลงในน้ำแกง','ใส่ฟักทองและหน่อไม้ก่อน ตามด้วยมะเขือและถั่วฝักยาว','ใส่เนื้อปลาทูแกะ (ไม่เอาหนังและก้าง) กดให้จม เดือดอีกครั้งปิดไฟ','แบ่งขนมจีนใส่กล่อง แยกแกงใส่ถุง โปะไข่ต้ม ดื่มน้ำเปล่าตามเยอะๆ'],
+  season:[['น้ำไตปลา',3,'ช้อนโต๊ะ'],['พริกแกงไตปลา',2,'ช้อนโต๊ะ'],['กะปิ',0.5,'ช้อนโต๊ะ']]},
+ {n:'แกงจืดมะระยัดไส้ไก่สับ + ไข่ต้ม', c:'tom', p:[['chicken',1]], vg:[['bittergourd',300],['carrot',80],['mushroom',40],['garlic',10],['herbs',10]], x:[['egg',100],['glassnoodle',15]], oil:2, s:20,
+  how:'ยัดอกไก่สับผสมวุ้นเส้น เห็ดหอม ในมะระ ตุ๋นในน้ำซุป 30–40 นาที โรยกระเทียมเจียวนิดหน่อย',
+  steps:['หั่นมะระเป็นท่อน คว้านไส้และเยื่อขาวออก คลุกเกลือ 10 นาที ล้างออก (ลดขม)','โขลกรากผักชี กระเทียม พริกไทย นวดกับอกไก่สับ วุ้นเส้นแช่ตัด เห็ดหอมสับ ซีอิ๊วขาว','ยัดไส้ในมะระให้แน่น ที่เหลือปั้นเป็นก้อน','ต้มน้ำกับกระเทียมและรากผักชี ปรุงซีอิ๊ว เกลือ ใส่มะระ แครอท ตุ๋นไฟอ่อนปิดฝา 30–40 นาที ห้ามคน','เจียวกระเทียมกับน้ำมันโรยหน้า แบ่งกล่องกับไข่ต้ม'],
+  season:[['ซีอิ๊วขาว',1.5,'ช้อนโต๊ะ'],['เกลือ',0.5,'ช้อนชา']]}
+);
+GEMINI_MENUS.push(
+ {n:'บะหมี่เกี๊ยวอกไก่สับ & ไก่แดง', c:'tom', p:[['chicken',1]], carb:[['eggnoodle',0.6],['wonton',0.4]], vg:[['choysum',200],['beansprout',100],['scallion',15],['herbs',10]], x:[['egg',100]], oil:2, s:60,
+  how:'ห่อเกี๊ยวไส้อกไก่สับ ทำไก่แดงจากอกไก่อบหม้อทอด ลวกบะหมี่คลุกกระเทียมเจียว แยกน้ำซุป',
+  steps:['ไก่แดง: หมักอกไก่ชิ้นกับผงหมูแดงและน้ำเล็กน้อย 30 นาที อบหม้อทอด 180°C 15 นาที หั่นสไลซ์','ไส้เกี๊ยว: อกไก่สับหมักซีอิ๊ว พริกไทย น้ำมันงา 2–3 หยด นวดให้เหนียว ห่อแผ่นเกี๊ยว ลวกจนลอย','เจียวกระเทียมกับน้ำมัน ลวกบะหมี่ คลุกน้ำมันกระเทียมกันติด','ต้มน้ำซุปรากผักชี กระเทียม พริกไทย ปรุงซีอิ๊ว แยกใส่กระปุก','แบ่งบะหมี่ เกี๊ยว ไก่แดง ไข่ต้ม กวางตุ้งลวก ใส่กล่อง'],
+  season:[['ผงหมูแดง',1,'ช้อนโต๊ะ'],['ซีอิ๊วขาว',1.5,'ช้อนโต๊ะ'],['น้ำมันงา',0.5,'ช้อนชา']]},
+ {n:'ข้าวผัดอกไก่ทรงเครื่อง', c:'pad', p:[['chicken',1]], vg:[['onion',80],['tomato',100],['carrot',80],['garlic',15],['scallion',15],['cucumber',100]], x:[['egg',100]], oil:3, s:40,
+  how:'ใช้ข้าวกล้องหุงแล้วแช่เย็น ผัดไก่เต๋ากับกระเทียมหอมใหญ่ ใส่ไข่ ข้าว ปรุง ใส่มะเขือเทศท้ายสุด',
+  steps:['หุงข้าวกล้องแล้วแช่เย็นข้ามคืน ข้าวจะร่วนไม่แฉะ','ผัดกระเทียมและหอมใหญ่กับน้ำมัน ใส่อกไก่หั่นเต๋าจนสุก ใส่แครอท','ดันไก่ไว้ข้าง ตอกไข่ ยีจนเริ่มเซ็ต แล้วคลุกรวม','เร่งไฟ ใส่ข้าว ผัดให้แตกตัว ปรุงซีอิ๊ว ซอสหอย พริกไทย','ใส่มะเขือเทศผัดเร็วๆ โรยต้นหอม แบ่งกล่องกับแตงกวาและมะนาว'],
+  season:[['ซีอิ๊วขาว',1.5,'ช้อนโต๊ะ'],['ซอสหอยนางรม',1,'ช้อนโต๊ะ'],['พริกไทยป่น',0.5,'ช้อนชา']]},
+ {n:'แกงหน่อไม้ใส่สะโพกไก่ (น้ำย่านาง)', c:'gaeng', p:[['thigh',1]], vg:[['bamboo',200],['yanang',300],['mushroom',100],['pumpkin',50],['herbs',20],['shallot',20]], x:[['egg',100]], oil:0, s:40,
+  how:'ต้มหน่อไม้ทิ้งน้ำ 1 รอบ ต้มน้ำย่านางกับข้าวเบือ เครื่องแกง ใส่สะโพกไก่ หน่อไม้ เห็ด ปรุงปลาร้าต้มสุก ใส่แมงลัก',
+  steps:['ต้มหน่อไม้ทิ้งน้ำ 1 รอบ ลดขม','เทน้ำย่านางลงหม้อ ใส่ข้าวเบือคนให้ละลายก่อนเปิดไฟ','โขลกตะไคร้ หอมแดง พริก ใส่ลงไป พอเดือดใส่สะโพกไก่','ใส่หน่อไม้ ฟักทอง เห็ด ปรุงน้ำปลาร้าต้มสุกและน้ำปลา','ปิดไฟ ใส่ใบแมงลักและชะอม แบ่งกล่องกับไข่ต้ม แยกน้ำแกง'],
+  season:[['น้ำปลาร้าต้มสุก',2,'ช้อนโต๊ะ'],['ข้าวเบือ (ข้าวเหนียวแช่โขลก)',1,'ช้อนโต๊ะ'],['น้ำปลา',1,'ช้อนชา']]},
+ {n:'ยำปลากระป๋องทรงเครื่องผสมอกไก่', c:'yum', p:[['sardine',0.5],['chicken',0.5]], vg:[['cucumber',150],['cabbage',100],['longbean',100],['shallot',30],['tomyumset',20],['herbs',20]], x:[['egg',100]], oil:0, s:30,
+  how:'รวนอกไก่สับกับน้ำเปล่า ผสมปลากระป๋อง (รินซอสออกครึ่งหนึ่ง) ปรุงมะนาว น้ำปลา ใส่ตะไคร้ หอมแดง ใบมะกรูด',
+  steps:['รวนอกไก่สับกับน้ำเปล่าเล็กน้อยจนสุก พักในชาม','เทปลากระป๋อง รินซอสออกครึ่งหนึ่ง บิเนื้อปลาเป็นชิ้น ผสมกับไก่','ปรุงน้ำมะนาว น้ำปลา หญ้าหวาน','ใส่ตะไคร้ หอมแดง พริก ใบมะกรูด สะระแหน่ คลุกเบาๆ','แบ่งกล่องกับไข่ต้มและผักสด'],
+  season:[['น้ำมะนาว',2,'ช้อนโต๊ะ'],['น้ำปลา',1,'ช้อนโต๊ะ']]}
+);
+GEMINI_MENUS.push(
+ {n:'กะเพรากุ้งล้วน + ไข่ดาวน้ำ', c:'pad', p:[['shrimp',1]], vg:[['basil',50],['longbean',100],['onion',40],['garlic',15],['chili',10]], x:[['egg',100]], oil:2, s:40,
+  how:'ขยำกุ้งกับเกลือแป้งมันแล้วล้าง ผัดกระเทียมพริก ใส่กุ้งไฟแรงสั้นๆ ปรุง ใส่กะเพราปิดไฟ',
+  steps:['ขยำเนื้อกุ้งกับเกลือและแป้งมันเล็กน้อย ล้างแล้วซับให้แห้ง กุ้งจะเด้ง','ผัดพริกและกระเทียมสับกับน้ำมันไฟกลางจนหอม','เร่งไฟแรง ใส่กุ้ง ปรุงซีอิ๊ว ซอสหอย น้ำปลา ผัดแค่พอกุ้งเปลี่ยนสี','ใส่ใบกะเพรา คลุก 2–3 ครั้งแล้วปิดไฟ (ผัดนานกุ้งจะแข็ง)','แบ่งกล่องกับไข่ดาวน้ำ'],
+  season:[['ซีอิ๊วขาว',1,'ช้อนโต๊ะ'],['ซอสหอยนางรม',1,'ช้อนโต๊ะ'],['น้ำปลา',1,'ช้อนชา']]},
+ {n:'กะเพราปลาหมึกล้วน + ไข่ดาวน้ำ', c:'pad', p:[['squid',1]], vg:[['basil',50],['longbean',100],['onion',40],['garlic',15],['chili',10]], x:[['egg',100]], oil:2, s:40,
+  how:'ผัดกระเทียมพริก ใส่ปลาหมึกไฟแรง 1–2 นาที ปรุง ใส่กะเพรา (ผัดนานจะเหนียวและน้ำนอง)',
+  steps:['ลอกหนังปลาหมึก หั่นชิ้นหรือบั้ง ซับให้แห้ง','ผัดพริกและกระเทียมกับน้ำมันจนหอม','เร่งไฟแรงสุด ใส่ปลาหมึก ผัด 1–2 นาที ปรุงซีอิ๊ว ซอสหอย','ใส่ใบกะเพรา ปิดไฟทันที แบ่งกล่องกับไข่ดาวน้ำ'],
+  season:[['ซีอิ๊วขาว',1,'ช้อนโต๊ะ'],['ซอสหอยนางรม',1,'ช้อนโต๊ะ']]},
+ {n:'ข้าวผัดไส้กรอกทรงเครื่อง (ไส้กรอก + อกไก่)', c:'pad', p:[['sausage',0.375],['chicken',0.625]], vg:[['onion',80],['tomato',80],['carrot',60],['garlic',15],['scallion',15],['cucumber',100]], x:[['egg',100]], oil:2, s:40,
+  how:'คั่วไส้กรอกในกระทะเปล่าให้มันออก ผัดอกไก่เต๋า ไข่ แล้วผัดข้าวกล้องเย็น ใส่ไส้กรอกกลับ',
+  steps:['หั่นไส้กรอกแว่น คั่วในกระทะเปล่าไฟกลางจนหอมและมันออก ตักพัก','ใส่น้ำมัน ผัดหอมใหญ่ กระเทียม ใส่อกไก่เต๋าจนสุก ใส่แครอท','ตอกไข่ ยีจนเซ็ต ใส่ข้าวกล้องที่แช่เย็น ผัดให้แตกตัว','ปรุงซีอิ๊ว ซอสหอย พริกไทย ใส่ไส้กรอกกลับ ใส่มะเขือเทศและต้นหอม','แบ่งกล่องกับแตงกวาและมะนาว'],
+  season:[['ซีอิ๊วขาว',1.5,'ช้อนโต๊ะ'],['ซอสหอยนางรม',1,'ช้อนโต๊ะ']]},
+ {n:'แกงเขียวหวานอกไก่ใส่เลือดไก่', c:'gaeng', p:[['chicken',0.67],['chicken_blood',0.33]], vg:[['eggplant',150],['basil',20],['chili',10],['tomyumset',10]], x:[['egg',100],['coconut',80]], oil:0, s:50,
+  how:'ผัดพริกแกงเขียวหวานกับกะทิส่วนน้อย ใส่อกไก่ เติมกะทิผสมน้ำ ใส่เลือดไก่ มะเขือ ใบโหระพา',
+  steps:['ผัดพริกแกงเขียวหวานกับกะทิเล็กน้อยไฟอ่อนจนหอม (ไม่ใช้น้ำมัน)','ใส่อกไก่หั่นชิ้น ผัดจนเริ่มสุก','เติมกะทิที่เหลือผสมน้ำเปล่า 2–3 ถ้วย พอเดือดใส่เลือดไก่หั่นเต๋าและมะเขือเปราะ','ปรุงน้ำปลาและหญ้าหวาน ใส่พริกชี้ฟ้า ใบมะกรูด โหระพา ปิดไฟ','แบ่งข้าวกล้องใส่กล่อง แยกแกง โปะไข่ต้ม'],
+  season:[['พริกแกงเขียวหวาน',2,'ช้อนโต๊ะ'],['น้ำปลา',1,'ช้อนโต๊ะ']]},
+ {n:'ข้าวหน้าหมูสันนอกย่างจิ้มแจ่ว + ไข่ต้ม', c:'yang', p:[['pork_loin',1]], vg:[['cucumber',150],['cabbage',100],['longbean',100],['herbs',20]], x:[['egg',100]], oil:0, s:40,
+  how:'หมักหมูสันนอกกับกระเทียม พริกไทย ซีอิ๊ว ย่างหรืออบหม้อทอด หั่นชิ้นวางบนข้าวกล้อง จิ้มแจ่ว',
+  steps:['หมักหมูสันนอกทั้งชิ้นกับกระเทียม รากผักชี พริกไทย ซีอิ๊ว 30 นาที','ย่างกระทะหรืออบหม้อทอด 200°C 15 นาที พักแล้วหั่นชิ้น','ทำแจ่ว: พริกป่น ข้าวคั่ว มะนาว น้ำปลา หอมแดง','แบ่งข้าวกล้อง โปะหมู ไข่ต้ม ผักสด แยกแจ่วใส่กระปุก'],
+  season:[['ซีอิ๊วขาว',1,'ช้อนโต๊ะ'],['น้ำปลา (แจ่ว)',1,'ช้อนโต๊ะ'],['น้ำมะนาว',1.5,'ช้อนโต๊ะ']]}
+);
+GEMINI_MENUS.forEach(m=>{ m.veg=m.vg.reduce((s,[,g])=>s+g,0); m.src='gemini'; MENUS.push(m); });
+Object.assign(MEAT_OPTS,{pork_leg:'สะโพกหมู',pork_collar:'สันคอหมู',pork_loin:'หมูสันนอก',pork_liver:'ตับหมู'});
+
 const RICE_COOK={
   brown:{w:2.0,how:'ล้างข้าว 1 รอบ แช่น้ำ 30 นาที (ถ้ามีเวลา) หุงหม้อหุงข้าวโหมดปกติหรือโหมดข้าวกล้อง'},
   white:{w:1.4,how:'ล้างข้าว 2 รอบ หุงหม้อหุงข้าวปกติ'},
@@ -1101,6 +1260,7 @@ function merge(s){
   out.eat=out.eat||{}; out.customMeats=out.customMeats||{}; out.customFruits=out.customFruits||{}; out.customYogurts=out.customYogurts||{}; out.watch=out.watch||{}; out.sleep=out.sleep||{};
   ensureFixed(out,TODAY);
   if(!(s.profile&&s.profile.proteinBase!==undefined)){ out.profile.proteinBase='devine'; relockFixed(out,TODAY); } // data saved before IBW: re-lock to the new protein target
+  { const fx=out.profile.fixedPortion; if(fx&&fx.on&&!(fx.meatP>0)) relockFixed(out,TODAY); } // lock saved as meat weight: switch to protein from meat
   return out;
 }
 function load(){try{const s=localStorage.getItem('nurse-weight-v1');return s?merge(JSON.parse(s)):null;}catch(e){return null;}}
@@ -1345,6 +1505,7 @@ function viewMenu(){
     ${weighMode?`<p class="small">เมนูหลัก${anyW?'ตามที่ชั่งจริง':'ตามแผน'}: <b class="num">${fmt(aM.k+P.menu.s*P.boxes/2)} kcal</b>, โปรตีน <b class="num">${Math.round(aM.p)} ก.</b>, คาร์บ <b class="num">${Math.round(aM.c)} ก.</b></p>`:''}`:''}
   </section>
 
+  ${contentCard()}
   <section class="card" style="margin-top:12px">
     <div class="spread"><h2>เพิ่มเมนูใหม่ด้วย AI</h2><span class="small muted">พิมพ์ชื่อเมนูอาหารไทยหรือนานาชาติ</span></div>
     ${aiMenuCard()}
@@ -1934,21 +2095,28 @@ function saveYog(){
 function portionLine(P){
   if(!P.boxes) return '';
   const meat=P.items.filter(i=>i.kind==='meat').reduce((s,i)=>s+i.g,0);
+  const meatPr=Math.round(P.items.filter(i=>i.kind==='meat').reduce((s,i)=>s+ingM(i.k,i.g).p,0));
   const own=!!(P.menu.carb&&P.menu.carb.length);
   const rc=own?P.items.filter(i=>i.kind==='rice').reduce((s,i)=>s+i.g,0):r5(P.riceCooked);
-  return `<p class="small">กล่องทำเองทั้งวัน: เนื้อสัตว์ดิบ <b class="num">${meat} ก.</b> · ${own?'แป้ง/เส้นดิบ':'ข้าวสุก'} <b class="num">${rc} ก.</b>${P.boxes===2?` <span class="muted">(กล่องละ ${r5(meat/2)} / ${r5(rc/2)} ก.)</span>`:''}${P.locked?' <span class="pill good">เท่ากันทุกวัน</span>':''}</p>`;
+  return `<p class="small">กล่องทำเองทั้งวัน: เนื้อสัตว์ดิบ <b class="num">${meat} ก.</b> <span class="muted">(โปรตีน ${meatPr} ก.)</span> · ${own?'แป้ง/เส้นดิบ':'ข้าวสุก'} <b class="num">${rc} ก.</b>${P.boxes===2?` <span class="muted">(กล่องละ ${r5(meat/2)} / ${r5(rc/2)} ก.)</span>`:''}${P.locked?' <span class="pill good">เท่ากันทุกวัน</span>':''}</p>`;
 }
 function fixedPortionCard(P){
-  const f=state.profile.fixedPortion||{}; const rt=P.ch.rice; const own=!!(P.menu.carb&&P.menu.carb.length);
-  const free=freePortion(state,selDate);
+  const f=state.profile.fixedPortion||{}, fp=fixedPortion(state), rt=P.ch.rice, own=!!(P.menu.carb&&P.menu.carb.length);
+  const free=freePortion(state,selDate), mp=fp?fp.meatP:0;
+  const cur=P.menu.meatSwap||((P.menu.p||[]).length===1?P.menu.p[0][0]:'');
+  const keys=Object.keys(MEAT_OPTS).concat(Object.keys(state.customMeats||{}).filter(k=>ING[k]));
+  const rows=keys.map(k=>{const g=meatGramsFor(k,mp);return `<tr class="${k===cur?'sel':''}"><td>${esc(meatLabel(k))}${k===cur?' <span class="pill good">เมนูวันนี้</span>':''}</td><td class="r num small">${Math.round(meatDens(k)*100)}</td><td class="r num"><b>${g}</b></td><td class="r num">${r5(g/2)}</td></tr>`;}).join('');
   return `<div class="howto">
-    <label class="row"><input type="checkbox" id="fp-on" ${f.on?'checked':''}> <b>ใช้ปริมาณเนื้อสัตว์และข้าวเท่ากันทุกวัน</b></label>
-    ${f.on?`<div class="grid cols-3">
-      <label class="f">เนื้อสัตว์ดิบ (ก./วัน)<input id="fp-meat" type="number" min="5" max="1500" step="5" value="${f.meat||''}"></label>
-      <label class="f">ข้าวสุก (ก./วัน)<input id="fp-rice" type="number" min="0" max="2000" step="5" value="${f.rice??''}"></label>
-      <div class="small muted" style="align-self:end">กล่องละครึ่งหนึ่ง · ข้าวสุก ${f.rice||0} ก. ≈ ${esc(RICE[rt].t.split(' (')[0])}ดิบ ${r5((f.rice||0)/RICE[rt].y)} ก.</div></div>
-      <div class="row"><button id="fp-today" class="ghost small">ใช้ค่าที่คำนวณของ ${thDate(selDate)}${free?` (${free.meat} / ${free.rice} ก.)`:''}</button><button id="fp-week" class="ghost small">ใช้ค่าเฉลี่ยของสัปดาห์นี้</button></div>
-      <p class="small muted">ทุกวันได้เนื้อสัตว์และข้าวเท่ากันไม่ว่าเวรไหน วันที่ซื้อกิน 1 มื้อจะทำแค่ครึ่งเดียว พลังงานแต่ละวันจึงต่างจากเป้าได้บ้าง ดูยอดที่กินจริงได้ที่ "บันทึกการกิน" หน้าวันนี้${own?' · เมนูนี้ใช้แป้ง/เส้นแทนข้าว แอปให้พลังงานเท่ากับข้าวกล้องปริมาณเดียวกัน':''}</p>`
+    <label class="row"><input type="checkbox" id="fp-on" ${f.on?'checked':''}> <b>ใช้โปรตีนจากเนื้อสัตว์และข้าวเท่ากันทุกวัน</b></label>
+    ${f.on&&fp?`<div class="grid cols-3">
+      <label class="f">โปรตีนจากเนื้อสัตว์ (ก./วัน)<input id="fp-meatp" type="number" min="5" max="400" step="1" value="${mp}"></label>
+      <label class="f">หรือคิดเป็นอกไก่ดิบ (ก./วัน)<input id="fp-chicken" type="number" min="20" max="1500" step="5" value="${meatGramsFor('chicken',mp)}"></label>
+      <label class="f">ข้าวสุก (ก./วัน)<input id="fp-rice" type="number" min="0" max="2000" step="5" value="${f.rice??''}"></label></div>
+      <p class="small muted">ข้าวสุก ${f.rice||0} ก. ≈ ${esc(RICE[rt].t.split(' (')[0])}ดิบ ${r5((f.rice||0)/RICE[rt].y)} ก. · กล่องละครึ่งหนึ่ง</p>
+      <div><b class="small">เตรียมเนื้อสัตว์ (ชั่งดิบ) ให้ได้โปรตีน ${mp} ก./วัน เท่ากันทุกชนิด</b>
+      <div class="tablewrap"><table><thead><tr><th>เนื้อสัตว์</th><th class="r">โปรตีน/100 ก.</th><th class="r">ต่อวัน (ก.)</th><th class="r">ต่อกล่อง (ก.)</th></tr></thead><tbody>${rows}</tbody></table></div></div>
+      <div class="row"><button id="fp-today" class="ghost small">คำนวณใหม่จากเป้าโปรตีนของ ${thDate(selDate)}${free?` (${free.meatP} ก. / ข้าว ${free.rice} ก.)`:''}</button><button id="fp-week" class="ghost small">ใช้ค่าเฉลี่ยของสัปดาห์นี้</button></div>
+      <p class="small muted">ชนิดเดียวกันใช้น้ำหนักเท่ากันทุกเมนู เช่น อกไก่ ${meatGramsFor('chicken',mp)} ก. ทุกครั้ง หมูสันใน ${meatGramsFor('pork',mp)} ก. ทุกครั้ง ได้โปรตีนเท่ากัน เมนูที่มีไข่หรือเต้าหู้ไข่จะได้โปรตีนเพิ่มจากนั้นอีก วันที่ซื้อกิน 1 มื้อทำแค่ครึ่งเดียว${own?' · เมนูนี้ใช้แป้ง/เส้นแทนข้าว แอปให้พลังงานเท่ากับข้าวกล้องปริมาณเดียวกัน':''}</p>`
     :`<p class="small muted">ตอนนี้แอปคำนวณข้าวและเนื้อสัตว์ใหม่ทุกวันตามพลังงานที่ใช้ในแต่ละเวร</p>`}
   </div>`;
 }
@@ -2075,34 +2243,153 @@ const cbReplace=()=>document.querySelectorAll('.cb.open').forEach(cbPlace);
 window.addEventListener('scroll',cbReplace,true); window.addEventListener('resize',cbReplace);
 if(window.visualViewport) window.visualViewport.addEventListener('resize',cbReplace);
 
+// ---------- cooking-clip content planner (AI) ----------
+const STUDIO_DEFAULT=`ครัวระเบียงแคบ กว้างราว 1.2 ม. ลึก 1.5 ม. เข้าทางประตูกระจกบานเลื่อนด้านหลังคนถ่าย
+- ชั้นเหล็กดำชิดผนังด้านหน้า แผงเพกบอร์ดสีดำเป็นฉากหลัง จุดทำอาหารคือแผ่นรองลายเส้นสีครีมบนชั้นกลาง (สูงระดับเอว) วางกระทะ/เตาไฟฟ้า ขวดเครื่องปรุงเรียงอยู่ซ้าย
+- หน้าต่างอยู่ขวาของชั้น มีม่านโปร่งสีขาวและม่านทึบสีม่วงเข้ม (แสงธรรมชาตินุ่มเข้าจากขวา)
+- อ่างล้างจานสแตนเลสอยู่มุมขวา ผนังขาวด้านขวา พื้นที่ยืนแคบ ขาตั้งกางได้ไม่เต็มที่
+อุปกรณ์: Canon EOS R V + RF 35mm f/1.8 Macro (ใช้มือถือดูภาพผ่านแอป), ขาตั้ง Zomei มีแขนยื่นแนวนอนถ่ายท็อปช็อตได้, ไฟ TNW Z-60 + โคมโคมลอย (lantern) บนขาตั้ง, ไฟ COB เล็ก Photoolex + กรวยสนูตซิลิโคน, ไฟพกพา Tofu Light (RGB/CCT), ไฟแท่ง Photoolex RGB-B190S, มือถือถ่ายมุมเสริมได้`;
+const CAM_POS={overhead:{x:45,y:22,t:'ท็อปช็อตเหนือกระทะ (แขนยื่นขาตั้ง)'},front:{x:45,y:80,t:'หน้าเคาน์เตอร์ ระดับอก'},front_low:{x:40,y:62,t:'ระดับโต๊ะ มุมต่ำ (hero shot)'},side_left:{x:8,y:48,t:'ข้างซ้าย ฝั่งขวดเครื่องปรุง'},side_right:{x:80,y:40,t:'ข้างขวา ฝั่งหน้าต่าง'},pov:{x:52,y:58,t:'มุมคนทำ (POV) เหนือไหล่'},macro:{x:40,y:38,t:'ใกล้มาก เจาะรายละเอียด'},handheld:{x:62,y:66,t:'ถือมือ/มือถือ เคลื่อนกล้อง'}};
+const LIGHT_POS={right:{x:88,y:30},left:{x:10,y:72},back:{x:45,y:4},front:{x:48,y:72},top:{x:58,y:16},window:{x:88,y:4},low:{x:30,y:30}};
+const LIGHTS={z60:'TNW Z-60 + โคมลอย',cob:'COB Photoolex + สนูต',tofu:'Tofu Light',tube:'ไฟแท่ง RGB-B190S',window:'แสงหน้าต่าง'};
+let content={busy:false,err:'',platform:'reels',len:60,style:'nurse'};
+function contentKey(date){ return date; }
+function shotSvg(s){
+  const cp=CAM_POS[s.cam]||CAM_POS.front, tx=45, ty=22;
+  const ang=Math.atan2(ty-cp.y,tx-cp.x), d=s.cam==='overhead'?0:1, w=0.45;
+  const cone=d?`<polygon points="${cp.x},${cp.y} ${cp.x+40*Math.cos(ang-w)},${cp.y+40*Math.sin(ang-w)} ${cp.x+40*Math.cos(ang+w)},${cp.y+40*Math.sin(ang+w)}" fill="#0c7366" opacity=".16"/>`:`<circle cx="${tx}" cy="${ty}" r="13" fill="#0c7366" opacity=".16"/>`;
+  const lights=(s.lights||[]).map(l=>{ const p=LIGHT_POS[l.pos]||LIGHT_POS.right; const c=l.id==='window'?'#7aa6c9':'#e6a400';
+    return `<line x1="${p.x}" y1="${p.y}" x2="${tx}" y2="${ty}" stroke="${c}" stroke-width=".8" stroke-dasharray="2 1.5"/><circle cx="${p.x}" cy="${p.y}" r="3.2" fill="${c}"/><text x="${p.x}" y="${p.y+7.5}" font-size="4" text-anchor="middle" fill="currentColor">${esc((LIGHTS[l.id]||l.id).split(' ')[0])}</text>`; }).join('');
+  return `<svg viewBox="0 0 100 100" class="shotmap" role="img" aria-label="ผังวางกล้องและไฟ ช็อต ${s.no}">
+    <rect x="0" y="0" width="100" height="100" fill="var(--surface-2)"/>
+    <rect x="0" y="0" width="72" height="8" fill="#2b2b2b"/><text x="36" y="5.5" font-size="3.6" text-anchor="middle" fill="#fff">เพกบอร์ดดำ (ฉากหลัง)</text>
+    <rect x="72" y="0" width="28" height="5" fill="#bcd6ea"/><text x="86" y="3.8" font-size="3.4" text-anchor="middle" fill="#234">หน้าต่าง</text>
+    <rect x="4" y="8" width="68" height="26" fill="#efe9dc" stroke="#888" stroke-width=".4"/><text x="58" y="31" font-size="3.4" fill="#555">เคาน์เตอร์/แผ่นรอง</text>
+    ${[8,12,16,20].map(x=>`<rect x="${x}" y="11" width="3" height="7" rx="1" fill="#b36b2c" opacity=".7"/>`).join('')}
+    <circle cx="${tx}" cy="${ty}" r="7" fill="#222"/><circle cx="58" cy="19" r="4" fill="#e9b7c7"/>
+    <rect x="74" y="48" width="24" height="30" fill="#cfd6d6" stroke="#888" stroke-width=".4"/><text x="86" y="64" font-size="3.6" text-anchor="middle" fill="#444">อ่างล้าง</text>
+    <line x1="10" y1="98" x2="70" y2="98" stroke="#666" stroke-width="1" stroke-dasharray="3 2"/><text x="40" y="95.5" font-size="3.4" text-anchor="middle" fill="#666">ประตูกระจก</text>
+    ${cone}${lights}
+    <rect x="${cp.x-3.5}" y="${cp.y-2.5}" width="7" height="5" rx="1" fill="#0c7366"/><circle cx="${cp.x}" cy="${cp.y}" r="1.5" fill="#fff"/>
+    <text x="${cp.x}" y="${cp.y+(cp.y<20?-4:8)}" font-size="4" font-weight="600" text-anchor="middle" fill="#0c7366">กล้อง${s.cam==='overhead'?' (ด้านบน)':''}</text>
+  </svg>`;
+}
+function contentCard(){
+  const P=planDay(state,selDate); const plan=(state.content||{})[contentKey(selDate)];
+  const head=`<div class="spread"><h2>คอนเทนต์คลิปทำอาหาร · ${thDate(selDate)}</h2><span class="small muted">${esc(menuName(P.menu))}</span></div>`;
+  if(!sampleFn) return `<section class="card" style="margin-top:12px">${head}<p class="small muted">ต้องตั้งค่า AI ที่หน้า <a href="#profile">ตั้งค่า</a> ก่อน</p></section>`;
+  const opt=(id,v,list)=>`<select id="${id}">${list.map(([k,t])=>`<option value="${k}" ${String(v)===String(k)?'selected':''}>${t}</option>`).join('')}</select>`;
+  return `<section class="card" style="margin-top:12px" id="content-card">${head}
+    <div class="grid cols-3">
+      <label class="f">แพลตฟอร์ม${opt('ct-platform',content.platform,[['reels','TikTok / Reels / Shorts (แนวตั้ง 9:16)'],['youtube','YouTube (แนวนอน 16:9)']])}</label>
+      <label class="f">ความยาว${opt('ct-len',content.len,[[30,'30 วินาที'],[60,'60 วินาที'],[90,'90 วินาที'],[180,'3 นาที']])}</label>
+      <label class="f">สไตล์${opt('ct-style',content.style,[['nurse','พยาบาลลดน้ำหนัก เล่าชีวิตเข้าเวร'],['asmr','ASMR เสียงทำอาหาร ไม่พูด'],['quick','สูตรเร็ว ตัดไว ข้อความบนจอ'],['story','เล่าเรื่อง/ตลก ชวนติดตาม']])}</label>
+    </div>
+    <details><summary class="small">พื้นที่และอุปกรณ์ที่ใช้ถ่าย (แก้ได้)</summary><textarea id="ct-studio" rows="6">${esc(state.profile.studio||STUDIO_DEFAULT)}</textarea></details>
+    <div class="row"><button class="primary" id="ct-go" ${content.busy?'disabled':''}>${content.busy?'AI กำลังคิด… (ราว 30–60 วินาที)':plan?'คิดใหม่':'ให้ AI คิดคอนเทนต์'}</button>${plan?'<button id="ct-copy">คัดลอกบททั้งหมด</button>':''}</div>
+    ${content.err?`<p class="note warn">${esc(content.err)}</p>`:''}
+    ${plan?contentPlanHtml(plan):''}
+  </section>`;
+}
+function contentPlanHtml(c){
+  const tot=(c.shots||[]).reduce((s,x)=>s+(Number(x.sec)||0),0);
+  return `<div class="grid">
+    <div class="howto"><b>${esc(c.title||'')}</b><span class="small"><b>ฮุก 3 วินาทีแรก:</b> ${esc(c.hook||'')}</span><span class="small muted">${esc(c.concept||'')}</span>
+      <span class="small"><b>ปกคลิป:</b> ${esc(c.thumbnail||'')}</span><span class="small"><b>เพลง/เสียง:</b> ${esc(c.music||'')}</span></div>
+    <p class="small muted">${c.shots.length} ช็อต · รวมราว ${tot} วินาที · ผังด้านล่างมองจากด้านบนลงมา (กล้องสีเขียว ไฟสีเหลือง ทุกช็อตเล็งไปที่กระทะ)</p>
+    ${(c.shots||[]).map(s=>`<div class="shot">
+      ${shotSvg(s)}
+      <div class="grid" style="gap:4px;align-content:start">
+        <div class="spread"><b>ช็อต ${s.no} · ${esc(s.name||'')}</b><span class="pill good">${Number(s.sec)||0} วิ</span></div>
+        <span class="small"><b>กล้อง:</b> ${esc((CAM_POS[s.cam]||{}).t||s.cam)} · ${esc(s.framing||'')} ${s.setting?'· '+esc(s.setting):''}</span>
+        ${s.move?`<span class="small"><b>การเคลื่อนกล้อง:</b> ${esc(s.move)}</span>`:''}
+        <span class="small"><b>ไฟ:</b> ${(s.lights||[]).map(l=>`${esc(LIGHTS[l.id]||l.id)} (${esc(l.note||l.pos)})`).join(' · ')||'–'}</span>
+        <span class="small"><b>ทำอะไร:</b> ${esc(s.action||'')}</span>
+        ${s.vo?`<span class="small"><b>บทพากย์:</b> “${esc(s.vo)}”</span>`:''}
+        ${s.text?`<span class="small"><b>ข้อความบนจอ:</b> ${esc(s.text)}</span>`:''}
+        <span class="small muted"><b>ตัดต่อ:</b> ${esc(s.edit||'')}</span>
+      </div></div>`).join('')}
+    ${c.caption?`<div class="howto"><b class="small">แคปชันโพสต์</b><span class="small">${esc(c.caption)}</span><span class="small muted">${esc((c.hashtags||[]).join(' '))}</span></div>`:''}
+    ${(c.tips||[]).length?`<div><b class="small">เคล็ดลับสำหรับพื้นที่แคบนี้</b><ul class="small" style="margin:4px 0;padding-left:18px">${c.tips.map(t=>`<li>${esc(t)}</li>`).join('')}</ul></div>`:''}
+  </div>`;
+}
+async function runContent(){
+  if(!sampleFn) return;
+  const st=$('#ct-studio'); if(st) state.profile.studio=st.value.trim()||STUDIO_DEFAULT;
+  const P=planDay(state,selDate), m=P.menu;
+  const ings=P.items.map(i=>`${ING[i.k].t} ${i.g} ก.`).join(', ');
+  content.busy=true; content.err=''; render();
+  const prompt=`คุณคือผู้กำกับคลิปอาหารและครีเอเตอร์มืออาชีพ ช่วยวางแผนคลิปทำอาหารสั้นที่น่าติดตาม ไม่น่าเบื่อ สวยแบบมือโปร สำหรับครีเอเตอร์ที่เป็นพยาบาลเข้าเวรและกำลังลดน้ำหนัก (ทำอาหารคลีนเตรียมกล่อง)
+เมนูวันนี้: ${m.n}${m.meatSwap?` (ใช้${MEAT_OPTS[m.meatSwap]||''})`:''}
+วิธีทำ: ${(m.steps||[m.how]).join(' / ')}
+วัตถุดิบ: ${ings}
+พลังงานทั้งวันตามแผน: ${Math.round(P.tot.k)} kcal โปรตีน ${Math.round(P.tot.p)} ก. · เวรวันนี้: ${SHIFTS[P.E.sh].full}
+แพลตฟอร์ม: ${content.platform==='youtube'?'YouTube แนวนอน 16:9':'TikTok/Reels/Shorts แนวตั้ง 9:16'} · ความยาว ${content.len} วินาที · สไตล์: ${{nurse:'พยาบาลลดน้ำหนัก เล่าชีวิตเข้าเวร พูดเป็นกันเอง',asmr:'ASMR เน้นเสียงทำอาหาร ไม่พูด ใช้ข้อความบนจอ',quick:'สูตรเร็ว ตัดไวตามจังหวะ ข้อความบนจอ',story:'เล่าเรื่อง ตลก ชวนติดตามตอนต่อไป'}[content.style]}
+สถานที่และอุปกรณ์ (พื้นที่จำกัดมาก ต้องใช้ได้จริง):
+${state.profile.studio||STUDIO_DEFAULT}
+ข้อกำหนด:
+- 7–12 ช็อต เวลารวมใกล้ ${content.len} วินาที เปิดด้วยฮุกที่แรงใน 3 วินาทีแรก (เช่น ภาพผลลัพธ์ เสียงฉ่า ตัวเลขแคลอรี่/โปรตีน) ปิดด้วยช็อตจัดกล่องและชวนติดตาม
+- สลับมุมกล้องอย่างน้อย 4 แบบ ไม่ใช้มุมเดิมติดกัน วางกล้องได้เฉพาะตำแหน่ง: overhead, front, front_low, side_left, side_right, pov, macro, handheld
+- ไฟใช้ id: z60, cob, tofu, tube, window และตำแหน่ง: right, left, back, front, top, window, low เลือกไฟให้เหมาะแต่ละช็อต เช่น backlight ให้เห็นไอน้ำ แสงข้างให้เห็นผิวสัมผัส ระวังแสงสะท้อนบนกระทะดำและเพกบอร์ด
+- ระบุค่ากล้องสั้นๆ (เช่น 4K 60p ถ่ายสโลว์, f/2.8, 1/125, WB 5600K) และการเคลื่อนกล้องที่ทำได้คนเดียวในที่แคบ
+- บทพากย์ภาษาไทย เป็นกันเอง สั้น อ่านทันในเวลาช็อต แนวทางตัดต่อแต่ละช็อต (ทรานซิชัน จังหวะ speed ramp เสียง SFX สีภาพ)
+ตอบเป็น JSON เท่านั้น: {"title":"","hook":"","concept":"","thumbnail":"ไอเดียภาพปก","music":"แนวเพลง/เสียง","shots":[{"no":1,"name":"","sec":3,"cam":"overhead","framing":"เช่น โคลสอัพ/มีเดียม","setting":"","move":"","lights":[{"id":"z60","pos":"back","note":"backlight 30%"}],"action":"","vo":"","text":"ข้อความบนจอ","edit":""}],"caption":"","hashtags":["#"],"tips":["เคล็ดลับจัดพื้นที่/ซ่อนของรก/ตั้งค่า"]}`;
+  try{
+    const r=await sampleFn.json(prompt,{});
+    if(!r||!Array.isArray(r.shots)||!r.shots.length) throw {code:'invalid_json'};
+    r.shots=r.shots.slice(0,16).map((s,i)=>({no:i+1,name:String(s.name||''),sec:Number(s.sec)||3,cam:CAM_POS[s.cam]?s.cam:'front',framing:String(s.framing||''),setting:String(s.setting||''),move:String(s.move||''),lights:(Array.isArray(s.lights)?s.lights:[]).slice(0,4).map(l=>({id:String(l.id||''),pos:LIGHT_POS[l.pos]?l.pos:'right',note:String(l.note||'')})),action:String(s.action||''),vo:String(s.vo||''),text:String(s.text||''),edit:String(s.edit||'')}));
+    r.menu=m.n; r.at=Date.now();
+    (state.content=state.content||{})[contentKey(selDate)]=r;
+    content.busy=false; commit(); const el=document.getElementById('content-card'); if(el) el.scrollIntoView({behavior:'smooth'}); return;
+  }catch(e){ const c=e&&e.code; content.err=c==='rate_limited'?'ใช้งานถี่เกินไปหรือโควตาฟรีหมด รอสักครู่แล้วลองใหม่':c==='invalid_json'?'AI ตอบกลับมาไม่ครบ กดคิดใหม่อีกครั้ง':'คิดไม่สำเร็จ'+(e&&e.message?': '+e.message:''); }
+  content.busy=false; render();
+}
+function contentText(c){
+  return `${c.title}\nฮุก: ${c.hook}\n${c.concept}\nปก: ${c.thumbnail}\nเพลง: ${c.music}\n\n`+c.shots.map(s=>`ช็อต ${s.no} ${s.name} (${s.sec} วิ)\nกล้อง: ${(CAM_POS[s.cam]||{}).t} · ${s.framing} · ${s.setting}${s.move?'\nเคลื่อนกล้อง: '+s.move:''}\nไฟ: ${s.lights.map(l=>(LIGHTS[l.id]||l.id)+' ('+(l.note||l.pos)+')').join(', ')}\nทำ: ${s.action}${s.vo?'\nพากย์: '+s.vo:''}${s.text?'\nข้อความบนจอ: '+s.text:''}\nตัดต่อ: ${s.edit}`).join('\n\n')+`\n\nแคปชัน: ${c.caption||''}\n${(c.hashtags||[]).join(' ')}`;
+}
+
 // ---------- shopping tab ----------
 let shopWeek=mondayOf(TODAY), shopImg=null, downloadsApi=null;
+// quantities in kilograms (eggs etc. by count, liquids in litres)
+function kgNum(g){ const v=g/1000; return (v>=1?v.toFixed(1):v.toFixed(2)).replace(/(\.\d*?)0+$/,'$1').replace(/\.$/,''); }
+function qtyMain(g,k){ const i=ING[k]||{}; if(i.unit) return `${Math.ceil(g/i.unit.g-0.05)} ${i.unit.t}`; if(/มล\./.test(i.t||'')) return kgNum(g)+' ลิตร'; return kgNum(g)+' กก.'; }
+function qtySub(g,k){ const i=ING[k]||{}; if(i.unit) return `${fmt(g)} ก. ≈ ${kgNum(g)} กก.`; return `${fmt(g)} ${/มล\./.test(i.t||'')?'มล.':'ก.'}`; }
+function weekMenus(wk){
+  return [...Array(7)].map((_,i)=>{ const d=addDays(wk,i), P=planDay(state,d);
+    const meat=P.items.filter(x=>x.kind==='meat').map(x=>`${ING[x.k].t.replace(/\s*\(.*?\)/g,'')} ${x.g} ก.`).join(' + ');
+    return {d,sh:state.shifts[d]||'OFF',boxes:P.boxes,name:P.boxes?menuName(P.menu):'ซื้อกินทั้ง 2 มื้อ',meat}; });
+}
 function shopData(wk){
   const W=weekShopping(state,wk);
-  const groups=GROUPS.map(([g,t])=>({g,t,rows:W.rows.filter(r=>groupOf(r.k)===g).sort((a,b)=>b.g-a.g)})).filter(x=>x.rows.length);
-  return {W,groups};
+  const groups=GROUPS.map(([g,t])=>{ const rows=W.rows.filter(r=>groupOf(r.k)===g).sort((a,b)=>b.g-a.g); return {g,t,rows,kg:rows.reduce((s,r)=>s+r.g,0)/1000,cost:rows.reduce((s,r)=>s+r.useCost,0)}; }).filter(x=>x.rows.length);
+  return {W,groups,kg:W.rows.reduce((s,r)=>s+r.g,0)/1000,menus:weekMenus(wk)};
 }
 function viewShop(){
-  const wk=shopWeek; const {W,groups}=shopData(wk);
+  const wk=shopWeek; const {W,groups,kg,menus}=shopData(wk);
   const chk=(state.shopChecked||{})[wk]||{};
   const total=W.rows.length, done=W.rows.filter(r=>chk[r.k]).length;
   return `
   <section class="card">
-    <div class="spread"><h2>วัตถุดิบที่ใช้สัปดาห์นี้</h2>
+    <div class="spread"><h2>วัตถุดิบที่ต้องซื้อสัปดาห์นี้</h2>
       <div class="row"><button id="shop-prev" aria-label="สัปดาห์ก่อน">‹</button><span class="small">${thDate(wk,false)} – ${thDate(addDays(wk,6),false)}</span><button id="shop-next" aria-label="สัปดาห์ถัดไป">›</button></div></div>
     <div class="tiles">
-      <div class="tile"><span class="label">ค่าวัตถุดิบ (ตามที่ใช้จริง)</span><b class="num">${baht(W.use)}</b><span class="small muted">เฉลี่ย ${baht(W.use/7)}/วัน</span></div>
-      <div class="tile"><span class="label">ซื้อนอกบ้าน</span><b class="num">${baht(W.outCost)}</b><span class="small muted">${Object.values(W.outList).reduce((a,b)=>a+b,0)} รายการ</span></div>
+      <div class="tile"><span class="label">ค่าวัตถุดิบโดยประมาณ</span><b class="num">${baht(W.use)}</b><span class="small muted">เฉลี่ย ${baht(W.use/7)}/วัน</span></div>
+      <div class="tile"><span class="label">น้ำหนักรวม</span><b class="num">${kgNum(kg*1000)} กก.</b><span class="small muted">${total} รายการ</span></div>
       <div class="tile"><span class="label">ซื้อแล้ว</span><b class="num">${done}/${total}</b><div class="bar"><i style="width:${total?done/total*100:0}%"></i></div></div>
     </div>
+    ${W.outCost?`<p class="small muted">ซื้อกินนอกบ้านอีก ${baht(W.outCost)} (${Object.values(W.outList).reduce((a,b)=>a+b,0)} รายการ) รวมทั้งสัปดาห์ ${baht(W.use+W.outCost)}</p>`:''}
     <div class="row"><button class="primary" id="shop-img">บันทึกเป็นรูปภาพ</button><button id="copy-shop">คัดลอกเป็นข้อความ</button>${done?'<button class="ghost" id="shop-uncheck">ล้างเครื่องหมาย</button>':''}</div>
     ${shopImg?`<div class="grid"><p class="small muted">${shopImg.msg}</p><img src="${shopImg.url}" alt="รูปรายการวัตถุดิบ" class="shop-preview"></div>`:''}
   </section>
+  <section class="card" style="margin-top:12px">
+    <div class="spread"><h3>เมนูสัปดาห์นี้</h3><a href="#menu" class="small">เปลี่ยนเมนู</a></div>
+    <div class="tablewrap"><table><tbody>${menus.map(m=>`<tr><td class="small" style="white-space:nowrap">${thDate(m.d)} ${chip(m.sh)}</td><td>${esc(m.name)}${m.meat?`<div class="small muted">${esc(m.meat)}</div>`:''}</td></tr>`).join('')}</tbody></table></div>
+  </section>
   ${groups.map(G=>`<section class="card" style="margin-top:12px">
-    <h3>${esc(G.t)}</h3>
+    <div class="spread"><h3>${esc(G.t)}</h3><span class="small muted num">${kgNum(G.kg*1000)} กก. · ${baht(G.cost)}</span></div>
     <ul class="checklist">${G.rows.map(r=>`<li><button class="chk ${chk[r.k]?'on':''}" data-chk="${r.k}" aria-pressed="${chk[r.k]?'true':'false'}" aria-label="ซื้อแล้ว ${esc(ING[r.k].t)}"></button>
       <span class="ci-name ${chk[r.k]?'done':''}">${esc(ING[r.k].t.replace(/ \(มล\.\)/,''))}</span>
-      <span class="ci-qty num">${esc(kgText(r.g,r.k))}<small>${fmt(r.g)} ${/มล\./.test(ING[r.k].t)?'มล.':'ก.'}</small></span>
+      <span class="ci-qty num">${esc(qtyMain(r.g,r.k))}<small>${esc(qtySub(r.g,r.k))}</small></span>
       <span class="ci-cost num">${baht(r.useCost)}</span></li>`).join('')}</ul>
   </section>`).join('')}
   ${Object.keys(W.outList).length?`<section class="card" style="margin-top:12px"><h3>ซื้อนอกบ้านสัปดาห์นี้</h3><ul class="checklist">${Object.entries(W.outList).map(([n,c])=>`<li><span></span><span class="ci-name">${esc(n)}</span><span class="ci-qty num">×${c}</span><span></span></li>`).join('')}</ul></section>`:''}
@@ -2111,38 +2398,51 @@ function viewShop(){
     <p class="small muted">ชั่งเนื้อสัตว์ดิบแบ่งถุงตามนี้ เขียนวันที่และชื่อเมนูบนถุง แช่แข็งวันที่ 3–7 แช่เย็นวันที่ 1–2</p>
     <ol class="small prep">${prepList(wk)}</ol>
   </section>
-  <p class="small muted" style="margin-top:12px">ค่าวัตถุดิบคิดตามน้ำหนักที่ใช้จริง จากราคาต่อกิโลบน makro.pro (ค้นเมื่อ 19 พ.ย. 2569) บางรายการเป็นราคาประมาณ แก้ราคาได้ที่หน้าตั้งค่า</p>`;
+  <p class="small muted" style="margin-top:12px">น้ำหนักและเงินคิดตามปริมาณที่ใช้จริงในเมนูของสัปดาห์ (ไม่ปัดเป็นแพ็ก) ราคาต่อกิโลอ้างอิง makro.pro (ค้นเมื่อ 19 พ.ย. 2569) บางรายการเป็นราคาประมาณ แก้ราคาได้ที่หน้าตั้งค่า</p>`;
 }
 async function drawShopImage(wk){
-  const {W,groups}=shopData(wk);
+  const {W,groups,kg,menus}=shopData(wk);
   try{ await document.fonts.load('600 30px "IBM Plex Sans Thai"'); await document.fonts.load('400 26px "IBM Plex Sans Thai"'); }catch(e){}
   const F='"IBM Plex Sans Thai","Noto Sans Thai",sans-serif';
-  const Wd=1080, P=64, rowH=64, top=300, gHead=64, gGap=36, cardPad=28;
-  let H=top; for(const G of groups) H+=cardPad+gHead+G.rows.length*rowH+cardPad+gGap; H+=80;
+  const Wd=1080, P=64, rowH=64, mRowH=74, top=330, gHead=64, gGap=36, cardPad=28;
+  const menuH=cardPad+gHead+menus.length*mRowH+cardPad;
+  let H=top+menuH+gGap; for(const G of groups) H+=cardPad+gHead+G.rows.length*rowH+cardPad+gGap; H+=110;
   const cv=document.createElement('canvas'); cv.width=Wd; cv.height=H; const x=cv.getContext('2d');
+  const fit=(s,w)=>{ while(x.measureText(s).width>w&&s.length>4) s=s.slice(0,-2)+'…'; return s; };
   x.fillStyle='#f1f4f3'; x.fillRect(0,0,Wd,H);
-  x.fillStyle='#0c7366'; x.fillRect(0,0,Wd,250);
-  x.fillStyle='#ffffff'; x.font='600 48px '+F; x.fillText('รายการวัตถุดิบประจำสัปดาห์',P,104);
-  x.font='400 28px '+F; x.fillStyle='#cfe9e4'; x.fillText(`${thDate(wk,false)} – ${thDate(addDays(wk,6),false)} ${parseYmd(wk).getFullYear()+543} · ปริมาณที่ใช้จริง`,P,152);
-  x.fillStyle='#ffffff'; x.font='600 34px '+F; x.fillText(`ค่าวัตถุดิบ ${baht(W.use)}  ·  เฉลี่ย ${baht(W.use/7)}/วัน`,P,210);
+  x.fillStyle='#0c7366'; x.fillRect(0,0,Wd,280);
+  x.fillStyle='#ffffff'; x.font='600 48px '+F; x.fillText('รายการซื้อวัตถุดิบประจำสัปดาห์',P,100);
+  x.font='400 28px '+F; x.fillStyle='#cfe9e4'; x.fillText(`${thDate(wk,false)} – ${thDate(addDays(wk,6),false)} ${parseYmd(wk).getFullYear()+543} · น้ำหนักที่ใช้จริง`,P,148);
+  x.fillStyle='#ffffff'; x.font='600 36px '+F; x.fillText(`ประมาณ ${baht(W.use)}  ·  รวม ${kgNum(kg*1000)} กก.`,P,208);
+  x.font='400 26px '+F; x.fillStyle='#cfe9e4'; x.fillText(`เฉลี่ย ${baht(W.use/7)}/วัน${W.outCost?` · ซื้อกินนอกบ้านอีก ${baht(W.outCost)}`:''}`,P,252);
   let y=top-20;
+  // menus of the week
+  x.fillStyle='#ffffff'; x.beginPath(); x.roundRect(P-24,y,Wd-2*(P-24),menuH,24); x.fill();
+  let yy=y+cardPad+34; x.fillStyle='#0c7366'; x.font='600 30px '+F; x.fillText('เมนูสัปดาห์นี้',P,yy); yy+=gHead-6;
+  menus.forEach((m,i)=>{ const b=yy+i*mRowH;
+    x.fillStyle='#5a6966'; x.font='600 24px '+F; x.fillText(`${thDate(m.d)} · ${SHIFTS[m.sh].t}`,P,b);
+    x.fillStyle='#11201d'; x.font='400 26px '+F; x.fillText(fit(m.name,Wd-2*P-230),P+230,b);
+    if(m.meat){ x.fillStyle='#5a6966'; x.font='400 22px '+F; x.fillText(fit(m.meat,Wd-2*P-230),P+230,b+28); } });
+  y+=menuH+gGap;
   for(const G of groups){
     const ch=cardPad+gHead+G.rows.length*rowH+cardPad;
     x.fillStyle='#ffffff'; x.beginPath(); x.roundRect(P-24,y,Wd-2*(P-24),ch,24); x.fill();
-    let yy=y+cardPad+34;
-    x.fillStyle='#0c7366'; x.font='600 30px '+F; x.fillText(G.t,P,yy); yy+=gHead-6;
+    yy=y+cardPad+34;
+    x.fillStyle='#0c7366'; x.font='600 30px '+F; x.fillText(G.t,P,yy);
+    x.textAlign='right'; x.font='400 24px '+F; x.fillStyle='#5a6966'; x.fillText(`${kgNum(G.kg*1000)} กก. · ${baht(G.cost)}`,Wd-P,yy); x.textAlign='left';
+    yy+=gHead-6;
     G.rows.forEach((r,i)=>{
       const base=yy+i*rowH;
       x.strokeStyle='#9fb3ae'; x.lineWidth=3; x.beginPath(); x.roundRect(P,base-28,30,30,8); x.stroke();
-      x.fillStyle='#11201d'; x.font='400 28px '+F; let name=ING[r.k].t.replace(/ \(มล\.\)/,''); while(x.measureText(name).width>520&&name.length>4) name=name.slice(0,-2)+'…';
-      x.fillText(name,P+50,base);
-      x.font='600 30px '+F; x.textAlign='right'; x.fillText(kgText(r.g,r.k),Wd-P-140,base);
+      x.fillStyle='#11201d'; x.font='400 28px '+F; x.fillText(fit(ING[r.k].t.replace(/ \(มล\.\)/,''),470),P+50,base);
+      x.textAlign='right'; x.font='600 30px '+F; x.fillText(qtyMain(r.g,r.k),Wd-P-150,base);
       x.font='400 24px '+F; x.fillStyle='#5a6966'; x.fillText(baht(r.useCost),Wd-P,base); x.textAlign='left';
       if(i<G.rows.length-1){ x.strokeStyle='#e4ebe9'; x.lineWidth=2; x.beginPath(); x.moveTo(P+50,base+22); x.lineTo(Wd-P,base+22); x.stroke(); }
     });
     y+=ch+gGap;
   }
-  x.fillStyle='#5a6966'; x.font='400 22px '+F; x.fillText('ราคาอ้างอิง makro.pro · คิดตามน้ำหนักที่ใช้จริง · แผนลดน้ำหนักพยาบาลเข้าเวร',P,H-36);
+  x.fillStyle='#11201d'; x.font='600 30px '+F; x.fillText(`รวมค่าวัตถุดิบประมาณ ${baht(W.use)}`,P,H-70);
+  x.fillStyle='#5a6966'; x.font='400 22px '+F; x.fillText('คิดตามน้ำหนักที่ใช้จริง ไม่ปัดเป็นแพ็ก · ราคาอ้างอิง makro.pro · แผนลดน้ำหนักพยาบาลเข้าเวร',P,H-30);
   return await new Promise(res=>cv.toBlob(res,'image/png'));
 }
 async function saveShopImage(){
@@ -2782,7 +3082,7 @@ const FB_VER='10.12.2';
 
 async function initStore(){
   downloadsApi={save:async({filename,data})=>{const blob=data instanceof Blob?data:new Blob([data],{type:'text/plain;charset=utf-8'});const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download=filename;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),4000);return {status:'saved'};}};
-  setupAI();
+  setupAI(); render();
   const cfg=window.FIREBASE_CONFIG;
   if(!cfg||!cfg.apiKey){ setStatus('warn','เก็บข้อมูลไว้ในเครื่องนี้'); return; }
   try{
@@ -3126,7 +3426,7 @@ document.addEventListener('submit',e=>{
   if(f.classList.contains('exform')){e.preventDefault();const d=f.dataset.date||TODAY;(state.ex[d]=state.ex[d]||[]).push({type:$('.ex-type',f).value,min:Number($('.ex-min',f).value)||30});commit();return;}
   if(f.id==='wform'){e.preventDefault();addWeight(TODAY,$('#w-today').value,$('#waist-today').value);return;}
   if(f.id==='wform2'){e.preventDefault();addWeight($('#w2-date').value,$('#w2-w').value,$('#w2-waist').value);return;}
-  if(f.id==='pform'){e.preventDefault();const p=state.profile;p.sex=$('#p-sex').value;p.age=Number($('#p-age').value);p.height=Number($('#p-height').value);p.startWeight=Number($('#p-start').value);p.goal=Number($('#p-goal').value);const pxOld=p.proteinX+'|'+p.proteinBase+'|'+p.height+'|'+p.sex;p.proteinX=Number($('#p-px').value)||1.5;p.proteinBase=$('#p-pbase').value;p.carbMax=Number($('#p-carb').value);p.rice=$('#p-rice').value;p.startDate=$('#p-startdate').value||p.startDate;const relocked=pxOld!==p.proteinX+'|'+p.proteinBase+'|'+p.height+'|'+p.sex?relockFixed(state,TODAY):null;commit();if(relocked){toast(`โปรตีนเปลี่ยน ปรับปริมาณทุกวันเป็น เนื้อสัตว์ ${relocked.meat} ก. ข้าวสุก ${relocked.rice} ก.`);return;}toast('บันทึกแล้ว');return;}
+  if(f.id==='pform'){e.preventDefault();const p=state.profile;p.sex=$('#p-sex').value;p.age=Number($('#p-age').value);p.height=Number($('#p-height').value);p.startWeight=Number($('#p-start').value);p.goal=Number($('#p-goal').value);const pxOld=p.proteinX+'|'+p.proteinBase+'|'+p.height+'|'+p.sex;p.proteinX=Number($('#p-px').value)||1.5;p.proteinBase=$('#p-pbase').value;p.carbMax=Number($('#p-carb').value);p.rice=$('#p-rice').value;p.startDate=$('#p-startdate').value||p.startDate;const relocked=pxOld!==p.proteinX+'|'+p.proteinBase+'|'+p.height+'|'+p.sex?relockFixed(state,TODAY):null;commit();if(relocked){toast(`โปรตีนเปลี่ยน ปรับปริมาณทุกวันเป็น โปรตีนจากเนื้อ ${relocked.meatP} ก. (อกไก่ ${meatGramsFor('chicken',relocked.meatP)} ก.) ข้าวสุก ${relocked.rice} ก.`);return;}toast('บันทึกแล้ว');return;}
   if(f.id==='bulk'){e.preventDefault();const start=$('#bulk-start').value;const toks=$('#bulk-text').value.trim().split(/[\s,]+/).filter(Boolean);let i=0,bad=[];for(const t of toks){const k=SHIFT_ALIASES[t.toLowerCase()]||SHIFT_ALIASES[t];if(!k){bad.push(t);continue;}state.shifts[addDays(start,i)]=k;i++;}commit();toast(bad.length?`ใส่ ${i} วัน · ข้ามคำที่ไม่รู้จัก: ${bad.join(' ')}`:`ใส่เวรแล้ว ${i} วัน`);return;}
   if(f.id==='exdlg-form'){e.preventDefault();const dlg=$('#exdlg');const k=$('#dlg-kcal').value;const e2={type:$('#dlg-type').value,min:Number($('#dlg-min').value)||30};if(k!==''){e2.kcal=Number(k);e2.src='นาฬิกา';}(state.ex[dlgDate]=state.ex[dlgDate]||[]).push(e2);dlg.close();commit();return;}
   if(f.id==='meatai-form'){e.preventDefault();meatAi.date=meatAi.date||selDate;runMeatAi($('#meatai-q').value);return;}
@@ -3159,16 +3459,20 @@ document.addEventListener('change',e=>{
   else if(t.id==='meat-sel'){setDay(selDate,{meat:t.value});commit();}
   else if(t.classList.contains('wk-meat')){setDay(t.dataset.date,{meat:t.value});commit();}
   else if(t.classList.contains('mai-n')){if(meatAi.res){const v=Math.max(0,Number(t.value)||0);meatAi.res[t.dataset.f]=['price','serving'].includes(t.dataset.f)?Math.round(v):v;const un=document.getElementById('mai-unit');if(un)meatAi.res.unit=un.value;meatAiCheck(meatAi.res);const nm=document.getElementById('mai-name');if(nm)meatAi.res.name=nm.value;render();}}
-  else if(t.id==='fp-on'){const f=state.profile.fixedPortion=Object.assign({},state.profile.fixedPortion||{});f.on=t.checked;if(f.on&&!(f.meat>0)){const v=freePortion(state,selDate)||weekFreePortion(state,selDate);if(v){f.meat=v.meat;f.rice=v.rice;}}commit();}
-  else if(t.id==='fp-meat'||t.id==='fp-rice'){const v=Number(t.value);if(t.value===''||!(v>=0)){render();return;}const f=state.profile.fixedPortion=Object.assign({on:true},state.profile.fixedPortion||{});f[t.id==='fp-meat'?'meat':'rice']=r5(v);commit();}
+  else if(t.id==='fp-on'){const f=state.profile.fixedPortion=Object.assign({},state.profile.fixedPortion||{});f.on=t.checked;if(f.on&&!(f.meatP>0||f.meat>0)){const v=freePortion(state,selDate)||weekFreePortion(state,selDate);if(v){f.meatP=v.meatP;f.rice=v.rice;}}commit();}
+  else if(t.id==='fp-meatp'||t.id==='fp-chicken'||t.id==='fp-rice'){const v=Number(t.value);if(t.value===''||!(v>=0)){render();return;}const f=state.profile.fixedPortion=Object.assign({on:true},state.profile.fixedPortion||{});if(t.id==='fp-rice')f.rice=r5(v);else{f.meatP=Math.max(1,Math.round(t.id==='fp-chicken'?v*ING.chicken.p/100:v));delete f.meat;}commit();}
   else if(t.classList.contains('eat-sel')){const L=eatGet(eatDate);const s=t.dataset.slot;L[s]={id:t.value,x:L[s]&&L[s].x?L[s].x:1};commit();}
   else if(t.classList.contains('eat-x')){const L=eatGet(eatDate);const s=t.dataset.slot;const x=Number(t.value);if(s==='dr')L.dr={x};else L[s]={id:L[s]?L[s].id:(dayChoice(state,eatDate)[s]||''),x};commit();}
   else if(t.classList.contains('eat-xx')){const e=eatGet(eatDate).extra[Number(t.dataset.i)];if(e)e.x=Number(t.value);commit();}
   else if(t.id==='eat-add'){if(t.value){eatAdd(eatDate,t.value);commit();toast('เพิ่มในบันทึกการกินแล้ว');}}
+  else if(t.id==='ct-platform'){content.platform=t.value;}
+  else if(t.id==='ct-len'){content.len=Number(t.value);}
+  else if(t.id==='ct-style'){content.style=t.value;}
+  else if(t.id==='ct-studio'){state.profile.studio=t.value.trim();save();}
   else if(t.id==='if-quick'||t.id==='if-mode'){const c=state.profile.ifast=state.profile.ifast||{};c.mode=t.value;commit();}
   else if(t.id==='if-skip'){const c=state.profile.ifast=state.profile.ifast||{};c.skipLong=t.checked;commit();}
   else if(t.classList.contains('if-start')){const c=state.profile.ifast=state.profile.ifast||{};c.start=Object.assign({},c.start||{},{[t.dataset.sh]:t.value||IF_START[t.dataset.sh]});commit();}
-  else if(t.id==='px-quick'){state.profile.proteinX=Number(t.value);const v=relockFixed(state,TODAY);commit();if(v)toast(`ปรับปริมาณทุกวันเป็น เนื้อสัตว์ ${v.meat} ก. ข้าวสุก ${v.rice} ก.`);}
+  else if(t.id==='px-quick'){state.profile.proteinX=Number(t.value);const v=relockFixed(state,TODAY);commit();if(v)toast(`ปรับปริมาณทุกวันเป็น โปรตีนจากเนื้อ ${v.meatP} ก. (อกไก่ ${meatGramsFor('chicken',v.meatP)} ก.) ข้าวสุก ${v.rice} ก.`);}
   else if(t.id==='d-pick'){if(t.value){selDate=t.value;render();}}
   else if(t.classList.contains('weigh')){(state.weighed[selDate]=state.weighed[selDate]||{});if(t.value==='')delete state.weighed[selDate][t.dataset.k];else state.weighed[selDate][t.dataset.k]=Number(t.value);commit();}
   else if(t.classList.contains('price-g')||t.classList.contains('price-p')){const k=t.dataset.k;const cur=Object.assign({},ING[k].buy,state.prices[k]||{});const v=Number(t.value);if(!(v>0||(t.classList.contains('price-p')&&v===0)))return;if(t.classList.contains('price-g'))cur.g=v;else cur.price=v;state.prices[k]={g:cur.g,price:cur.price,label:cur.label,src:'u'};commit();}
@@ -3222,20 +3526,22 @@ document.addEventListener('click',e=>{
   else if(t.id==='yog-save'){saveYog();}
   else if(t.id==='yog-close'){yogAi.urls.forEach(u=>URL.revokeObjectURL(u));yogAi=yogBlankState();render();}
   else if(t.dataset.yogdel){const k=t.dataset.yogdel;delete state.customYogurts[k];if(state.profile.yogurt===k)state.profile.yogurt='greekyog';commit();toast('ลบยี่ห้อแล้ว');}
-  else if(t.id==='fp-today'){const v=freePortion(state,selDate);if(!v){toast('วันนี้ไม่ได้ทำกล่องเอง ลองเลือกวันอื่น');return;}state.profile.fixedPortion={on:true,meat:v.meat,rice:v.rice};commit();toast(`ทุกวัน: เนื้อสัตว์ ${v.meat} ก. ข้าวสุก ${v.rice} ก.`);}
-  else if(t.id==='fp-week'){const v=weekFreePortion(state,selDate);if(!v){toast('สัปดาห์นี้ไม่มีวันที่ทำกล่องเอง');return;}state.profile.fixedPortion={on:true,meat:v.meat,rice:v.rice};commit();toast(`ทุกวัน: เนื้อสัตว์ ${v.meat} ก. ข้าวสุก ${v.rice} ก.`);}
+  else if(t.id==='fp-today'){const v=freePortion(state,selDate);if(!v){toast('วันนี้ไม่ได้ทำกล่องเอง ลองเลือกวันอื่น');return;}state.profile.fixedPortion={on:true,meatP:v.meatP,rice:v.rice};commit();toast(`ทุกวัน: โปรตีนจากเนื้อ ${v.meatP} ก. (อกไก่ ${meatGramsFor('chicken',v.meatP)} ก.) ข้าวสุก ${v.rice} ก.`);}
+  else if(t.id==='fp-week'){const v=weekFreePortion(state,selDate);if(!v){toast('สัปดาห์นี้ไม่มีวันที่ทำกล่องเอง');return;}state.profile.fixedPortion={on:true,meatP:v.meatP,rice:v.rice};commit();toast(`ทุกวัน: โปรตีนจากเนื้อ ${v.meatP} ก. (อกไก่ ${meatGramsFor('chicken',v.meatP)} ก.) ข้าวสุก ${v.rice} ก.`);}
   else if(t.dataset.eat){eatToggle(eatDate,t.dataset.eat);commit();}
   else if(t.dataset.eatdel!=null){eatGet(eatDate).extra.splice(Number(t.dataset.eatdel),1);commit();}
   else if(t.id==='eat-prev'){eatDate=addDays(eatDate,-1);render();}
   else if(t.id==='eat-next'){eatDate=addDays(eatDate,1);render();}
   else if(t.id==='eat-today'){eatDate=TODAY;render();}
   else if(t.id==='eat-allplan'){eatAllPlan(eatDate);commit();toast('บันทึกว่ากินตามแผนแล้ว');}
+  else if(t.id==='ct-go'){runContent();}
+  else if(t.id==='ct-copy'){const c=(state.content||{})[contentKey(selDate)];if(c)copy(contentText(c));}
   else if(t.id==='weigh-toggle'){weighMode=!weighMode;render();}
   else if(t.id==='weigh-clear'){delete state.weighed[selDate];commit();}
   else if(t.id==='scale-connect'){if(!scale.connected)connectScale();}
   else if(t.id==='scale-tare'){scale.offset+=scale.grams||0;scale.grams=0;const el=$('#scale-live');if(el)el.textContent=0;}
   else if(t.classList.contains('use-scale')){if(scale.grams==null){toast('ยังไม่ได้ค่าจากตาชั่ง');return;}(state.weighed[selDate]=state.weighed[selDate]||{})[t.dataset.k]=scale.grams;commit();}
-  else if(t.id==='copy-shop'){const {W,groups}=shopData(shopWeek);copy(`วัตถุดิบ ${thDate(shopWeek,false)} – ${thDate(addDays(shopWeek,6),false)}\n`+groups.map(G=>G.t+'\n'+G.rows.map(r=>`- ${ING[r.k].t}: ${kgText(r.g,r.k)}`).join('\n')).join('\n\n')+`\n\nค่าวัตถุดิบ ${baht(W.use)}`);}
+  else if(t.id==='copy-shop'){const {W,groups}=shopData(shopWeek);copy(`ซื้อวัตถุดิบ ${thDate(shopWeek,false)} – ${thDate(addDays(shopWeek,6),false)}\n\nเมนู\n`+shopData(shopWeek).menus.map(m=>`- ${thDate(m.d)}: ${m.name}${m.meat?` (${m.meat})`:''}`).join('\n')+'\n\n'+groups.map(G=>`${G.t} (${kgNum(G.kg*1000)} กก. · ${baht(G.cost)})\n`+G.rows.map(r=>`- ${ING[r.k].t}: ${qtyMain(r.g,r.k)} · ${baht(r.useCost)}`).join('\n')).join('\n\n')+`\n\nรวมประมาณ ${baht(W.use)} (น้ำหนักที่ใช้จริง)`);}
   else if(t.id==='shop-img'){t.disabled=true;t.textContent='กำลังสร้างรูป…';saveShopImage();}
   else if(t.id==='shop-prev'){shopWeek=addDays(shopWeek,-7);shopImg=null;render();}
   else if(t.id==='shop-next'){shopWeek=addDays(shopWeek,7);shopImg=null;render();}
