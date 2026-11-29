@@ -581,6 +581,12 @@ function planDay(st,date,opt={}){
     const cmix=(m.carb&&m.carb.length)?m.carb:RICE[ch.rice].mix;
     let rpg={...Z}; for(const [k,sh] of cmix) rpg=addM(rpg,ingM(k,1),sh);
     const ownC=!!(m.carb&&m.carb.length);
+    const cap=(ownC?Math.max(320,1200/Math.max(rpg.k,0.1)):250)*boxes;
+    // rice/carb that brings the day exactly to the energy target, after protein (meat) and the fat target
+    const riceForEnergy=(meatM)=>{ const K0=fixed.k+base.k+meatM.k, F0=fixed.f+base.f+meatM.f;
+      const fatTop=Math.max(0,E.fatG-F0)*9; let r=rpg.k>0?(E.target-K0-fatTop)/rpg.k:0;
+      if(carbMax){ const allowC=carbMax/100*E.target/4-(fixed.c+base.c+meatM.c); r=Math.min(r,rpg.c>0?allowC/rpg.c:Infinity); }
+      return clamp(r,0,cap); };
     if(fp){
       // same raw meat and cooked rice every day (values are per 2 boxes; 1 box = half)
       meat=dens>0?fp.meatP/dens*fr:0; // same protein from meat every day: the weight depends on the meat
@@ -589,21 +595,14 @@ function planDay(st,date,opt={}){
       if(st.profile.fillTarget!==false){
         // top up carbs on days the locked amount falls short of the energy target
         let meatM={...Z}; for(const [k,sh] of m.p) meatM=addM(meatM,ingM(k,meat*sh));
-        const leftC=E.carbG-fixed.c-base.c-meatM.c; let byK=rpg.c>0?leftC/rpg.c:0;
-        if(carbMax){ const allowC=carbMax/100*E.target/4-(fixed.c+base.c+meatM.c); byK=Math.min(byK,rpg.c>0?allowC/rpg.c:Infinity); }
-        const cap=(ownC?Math.max(320,1200/Math.max(rpg.k,0.1)):250)*boxes;
-        if(byK>rice){ extraRice=Math.min(byK,cap)-rice; rice=Math.min(byK,cap); }
+        const r=riceForEnergy(meatM); extraRice=r-rice; rice=r; // meat stays the same, rice moves so energy matches the plan
       }
     }else for(let i=0;i<5;i++){
       const riceM={k:rpg.k*rice,p:rpg.p*rice,c:rpg.c*rice,f:rpg.f*rice};
       const need=E.protein-fixed.p-base.p-riceM.p;
       meat=dens>0?clamp(need/dens,60*boxes,330*boxes):0;
       let meatM={...Z}; for(const [k,sh] of m.p) meatM=addM(meatM,ingM(k,meat*sh));
-      const leftC=E.carbG-fixed.c-base.c-meatM.c; // carb grams still free after protein and fat
-      const byK=rpg.c>0?leftC/rpg.c:0;
-      let byC=Infinity;
-      if(carbMax){ const allowC=carbMax/100*E.target/4-(fixed.c+base.c+meatM.c); byC=rpg.c>0?allowC/rpg.c:Infinity; }
-      rice=clamp(Math.min(byK,byC),0,(ownC?Math.max(320,1200/Math.max(rpg.k,0.1)):250)*boxes);
+      rice=riceForEnergy(meatM);
     }
     for(const [k,sh] of m.p) items.push({k,g:r5(meat*sh),kind:'meat'});
     for(const [k,g] of m.x) items.push({k,g:Math.round(g*fr),kind:'extra'});
@@ -622,7 +621,7 @@ function planDay(st,date,opt={}){
   const tot=addM(fixed,main);
   const left=E.target-tot.k;
   if(fixed.k>E.target*0.85&&boxes>0) notes.push('มื้อที่เลือกนอกเมนูหลักใช้พลังงานไปเกือบหมดแล้ว ข้าวในเมนูหลักจึงเหลือน้อย');
-  if(fp&&extraRice>5) notes.push(`วันนี้ใช้พลังงานมากกว่าปกติ เพิ่มข้าว/แป้งดิบอีก ${r5(extraRice)} ก. ให้ถึงเป้า (เนื้อสัตว์เท่าเดิม)`);
+  if(fp&&Math.abs(extraRice)>5) notes.push(extraRice>0?`วันนี้ใช้พลังงานมากกว่าปกติ เพิ่มข้าว/แป้งดิบ ${r5(extraRice)} ก. ให้ได้ตามแผน (เนื้อสัตว์เท่าเดิม)`:`วันนี้ใช้พลังงานน้อยกว่าปกติ ลดข้าว/แป้งดิบ ${r5(-extraRice)} ก. ให้ได้ตามแผน (เนื้อสัตว์เท่าเดิม)`);
   if(fp&&boxes>0&&(left>120||left<-80)) notes.push(left>0?`ล็อกปริมาณข้าวและเนื้อสัตว์ไว้เท่ากันทุกวัน วันนี้ยังเหลือ ${Math.round(left)} kcal จากเป้า เติมผลไม้ นม หรือไข่ต้มได้`:`ล็อกปริมาณข้าวและเนื้อสัตว์ไว้เท่ากันทุกวัน วันนี้เกินเป้า ${Math.round(-left)} kcal ไม่เป็นไรถ้าทั้งสัปดาห์เฉลี่ยใกล้เป้า หรือเลือกอาหารว่างที่เบาลง`);
   else if(left>120) notes.push(carbMax&&tot.c*4/E.target*100>=carbMax-1?`ถึงเพดานคาร์บ ${carbMax}% แล้ว ยังเหลือ ${Math.round(left)} kcal เติมด้วยผัก ไข่ ถั่ว หรือเนื้อสัตว์ได้`:`ยังเหลือพลังงาน ${Math.round(left)} kcal เพิ่มผลไม้ นม หรือมันเทศได้`);
   else if(left<-80) notes.push(`เกินเป้า ${Math.round(-left)} kcal ลองเปลี่ยนมื้อนอกบ้านหรืออาหารว่างเป็นตัวเลือกที่เบากว่า`);
